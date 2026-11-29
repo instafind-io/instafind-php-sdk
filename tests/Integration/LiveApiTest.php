@@ -169,7 +169,7 @@ final class LiveApiTest extends TestCase
         $public = $this->publicApi();
 
         $result = $public->search(self::$indexId, SearchQuery::text('SDK CI product')->limit(10));
-        $ids = array_map(static fn($hit): mixed => $hit->get('id'), $result->hits());
+        $ids = array_map(static fn($hit): ?string => $hit->id(), $result->hits());
         foreach (self::PRODUCT_IDS as $id) {
             self::assertContains($id, $ids);
         }
