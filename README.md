@@ -50,7 +50,7 @@ if ($redirect = $result->redirect()) {      // before any output
 }
 echo $result->total();
 foreach ($result->hits() as $hit) {
-    echo $hit->get('title'), ' ', $hit->get('price'), "\n";
+    echo $hit->id(), ' ', $hit->get('title'), ' ', $hit->get('price'), "\n";
 }
 foreach ($result->facet('brand')?->buckets() ?? [] as $bucket) {
     echo $bucket->value(), ' (', $bucket->count(), ")\n";
@@ -73,6 +73,12 @@ foreach ($results as $section => $result) {
     // $result is a SearchResult
 }
 ```
+
+`$hit->id()` is the product's id (its document id, the id
+`$result->promoted()` names), whichever fields the index includes in results.
+Related products (`$result->related()`), campaign, product-suggestion and
+image-search hits are `Hit` objects too. An answer from a backend older than
+the one that sends ids gives null.
 
 The public API also has `campaign()`, `productSuggestions()` (with a
 `ProductSuggestionsQuery`), `imageSearch()`, `suggestions()`, `snippets()`,

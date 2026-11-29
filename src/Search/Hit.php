@@ -19,6 +19,17 @@ final class Hit
     public function __construct(private readonly array $raw) {}
 
     /**
+     * The product's id (its document id in the index), whichever fields are
+     * marked "include in results". It is the id that
+     * {@see SearchResult::promoted()} names. Null in an answer from a backend
+     * older than the one that sends it.
+     */
+    public function id(): ?string
+    {
+        return Data::stringOrNull($this->raw, '_id');
+    }
+
+    /**
      * The product's fields, as the index returns them.
      *
      * @return array<string, mixed>

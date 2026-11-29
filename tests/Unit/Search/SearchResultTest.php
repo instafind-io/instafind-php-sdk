@@ -21,6 +21,8 @@ final class SearchResultTest extends TestCase
         self::assertFalse($result->isEmpty());
         self::assertCount(2, $result->hits());
         self::assertSame('Running shoe', $result->hits()[0]->get('title'));
+        self::assertSame('p1', $result->hits()[0]->id());
+        self::assertSame($result->promoted()[0]['id'], $result->hits()[1]->id());
         self::assertSame(['title' => ['<strong>Running</strong> shoe']], $result->hits()[0]->highlight());
         self::assertNull($result->hits()[0]->suggestionSource());
 
@@ -44,11 +46,35 @@ final class SearchResultTest extends TestCase
         self::assertSame(['Sport', 'Shoes'], $result->categoryMatches()[0]->path());
         self::assertSame('p2', $result->promoted()[0]['id']);
         self::assertSame('p9', $result->related()[0]->get('id'));
+        self::assertSame('p9', $result->related()[0]->id());
         self::assertSame(['price'], $result->appliedFilters());
         self::assertSame('unknown_field', $result->ignoredFilters()[0]->reason());
         self::assertSame('boost', $result->detected()[0]['action']);
         self::assertNull($result->reason());
         self::assertSame($raw, $result->raw());
+    }
+
+    public function testTheIdDoesNotNeedTheIdFieldInResults(): void
+    {
+        $result = new SearchResult([
+            'results' => ['hits' => ['hits' => [['_id' => 'sku-1', '_source' => ['title' => 'Shoe']]]]],
+            'related' => [['_id' => 'sku-9', '_source' => []]],
+        ]);
+
+        self::assertSame('sku-1', $result->hits()[0]->id());
+        self::assertNull($result->hits()[0]->get('id'));
+        self::assertSame('sku-9', $result->related()[0]->id());
+    }
+
+    public function testAnOlderBackendSendsNoId(): void
+    {
+        $result = new SearchResult([
+            'results' => ['hits' => ['hits' => [['_source' => ['id' => 'p1']]]]],
+            'related' => [['_source' => ['id' => 'p9']]],
+        ]);
+
+        self::assertNull($result->hits()[0]->id());
+        self::assertNull($result->related()[0]->id());
     }
 
     public function testAnEmptyAnswer(): void
