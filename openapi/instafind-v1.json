@@ -2843,9 +2843,14 @@
                                                                     "type": "array",
                                                                     "items": {
                                                                         "required": [
+                                                                            "_id",
                                                                             "_source"
                                                                         ],
                                                                         "properties": {
+                                                                            "_id": {
+                                                                                "description": "The product id (document id)",
+                                                                                "type": "string"
+                                                                            },
                                                                             "_source": {
                                                                                 "type": "object"
                                                                             }
@@ -3473,11 +3478,16 @@
                                                 "type": "array",
                                                 "items": {
                                                     "required": [
+                                                        "_id",
                                                         "_source"
                                                     ],
                                                     "properties": {
+                                                        "_id": {
+                                                            "description": "The product id (its document id), whatever fields are marked \"include in results\"",
+                                                            "type": "string"
+                                                        },
                                                         "_source": {
-                                                            "description": "The fields marked \"include in results\", the product id among them",
+                                                            "description": "The fields marked \"include in results\"",
                                                             "type": "object"
                                                         },
                                                         "highlight": {
@@ -3589,6 +3599,19 @@
                     "related": {
                         "type": "array",
                         "items": {
+                            "required": [
+                                "_id",
+                                "_source"
+                            ],
+                            "properties": {
+                                "_id": {
+                                    "description": "The product id (its document id)",
+                                    "type": "string"
+                                },
+                                "_source": {
+                                    "type": "object"
+                                }
+                            },
                             "type": "object"
                         }
                     },

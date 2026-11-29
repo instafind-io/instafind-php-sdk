@@ -142,6 +142,25 @@ final class OpenApiContractTest extends TestCase
     }
 
     /**
+     * Hit::id() reads `_id` from the hits of search (campaign and product
+     * suggestions answer the same), of image search and from related products.
+     */
+    public function testEveryHitTheSdkReadsHasAnId(): void
+    {
+        $hits = [
+            'PublicSearchResponse hits' => ['components', 'schemas', 'PublicSearchResponse', 'properties', 'results', 'oneOf', '0', 'properties', 'hits', 'properties', 'hits', 'items'],
+            'PublicSearchResponse related' => ['components', 'schemas', 'PublicSearchResponse', 'properties', 'related', 'items'],
+            'image search hits' => ['paths', '/api/public/v1/search/image', 'get', 'responses', '200', 'content', 'application/json', 'schema', 'oneOf', '0', 'properties', 'results', 'properties', 'hits', 'properties', 'hits', 'items'],
+        ];
+        foreach ($hits as $name => $path) {
+            $schema = self::dig(self::$document, ...$path);
+            self::assertIsArray($schema, "The document has no $name.");
+            self::assertSame('string', self::dig($schema, 'properties', '_id', 'type'), "$name have no _id string.");
+            self::assertContains('_id', is_array($schema['required'] ?? null) ? $schema['required'] : [], "$name do not require _id.");
+        }
+    }
+
+    /**
      * Call every method of both APIs once, with every parameter the typed
      * builders can set.
      *

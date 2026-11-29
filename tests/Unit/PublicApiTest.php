@@ -126,11 +126,12 @@ final class PublicApiTest extends TestCase
 
     public function testCampaignLeavesTheTextOut(): void
     {
-        $this->transport->queueJson(200, ['results' => [], 'campaign' => ['name' => 'bf', 'state' => 'ended']]);
+        $this->transport->queueJson(200, ['results' => ['hits' => ['hits' => [['_id' => 'p5', '_source' => []]]]], 'campaign' => ['name' => 'bf', 'state' => 'ended']]);
 
         $result = $this->api->campaign(self::INDEX, 'bf', SearchQuery::text('ignored')->page(2));
 
         self::assertSame('ended', $result->campaign()?->state());
+        self::assertSame('p5', $result->result()->hits()[0]->id());
         self::assertSame('https://platform.example/api/public/v1/search/campaign?id=' . self::INDEX . '&name=bf&page=2', $this->transport->lastRequest()->url());
     }
 
@@ -162,21 +163,22 @@ final class PublicApiTest extends TestCase
 
     public function testProductSuggestions(): void
     {
-        $this->transport->queueJson(200, ['results' => ['hits' => ['total' => ['value' => 1, 'relation' => 'eq'], 'hits' => [['_source' => ['id' => 'p3'], 'suggestion_source' => 'orders']]]]]);
+        $this->transport->queueJson(200, ['results' => ['hits' => ['total' => ['value' => 1, 'relation' => 'eq'], 'hits' => [['_id' => 'p3', '_source' => ['id' => 'p3'], 'suggestion_source' => 'orders']]]]]);
 
         $result = $this->api->productSuggestions(self::INDEX, ProductSuggestionsQuery::forProducts(['p1', 'p2'])->limit(3));
 
         self::assertSame('orders', $result->hits()[0]->suggestionSource());
+        self::assertSame('p3', $result->hits()[0]->id());
         self::assertSame('https://platform.example/api/public/v1/search/product-suggestions?id=' . self::INDEX . '&product=p1%2Cp2&limit=3', $this->transport->lastRequest()->url());
     }
 
     public function testImageSearchUsesTheProductAndAnOffset(): void
     {
-        $this->transport->queueJson(200, ['results' => ['hits' => ['hits' => [['_source' => ['id' => 'p1']]]]]]);
+        $this->transport->queueJson(200, ['results' => ['hits' => ['hits' => [['_id' => 'p4', '_source' => []]]]]]);
 
         $result = $this->api->imageSearch(self::INDEX, 'p1', SearchQuery::text('ignored')->limit(20)->page(3));
 
-        self::assertSame('p1', $result->hits()[0]->get('id'));
+        self::assertSame('p4', $result->hits()[0]->id());
         self::assertSame('https://platform.example/api/public/v1/search/image?id=' . self::INDEX . '&q=p1&limit=20&offset=40', $this->transport->lastRequest()->url());
     }
 
