@@ -8,6 +8,12 @@ is public API. Changes are written as files in `changelog.d/`, never here:
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-30
+
+### Added
+
+- `Hit::id()`: the product's id (its document id) on every hit of search, campaign, product suggestions and image search, and on related products, whichever fields the index includes in results. Null when the backend does not send it yet.
+
 ## [1.0.0] - 2026-11-27
 
 ### Added
@@ -36,5 +42,6 @@ is public API. Changes are written as files in `changelog.d/`, never here:
 - `RetryPolicy`: temporary answers (429, 503, the "wait and retry" 409s) and unanswered idempotent requests are repeated.
 - Every request sends `User-Agent: instafind-php-sdk/<version> (<integration>/<version>; <site>)` from `UserAgent` and `Sdk::VERSION`.
 
-[Unreleased]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/instafind-io/instafind-php-sdk/releases/tag/v1.0.0
