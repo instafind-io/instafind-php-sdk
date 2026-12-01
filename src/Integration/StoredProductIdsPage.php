@@ -43,7 +43,7 @@ final class StoredProductIdsPage
     /** The cursor of the next page, null on the last one. */
     public function nextAfter(): ?string
     {
-        return Data::stringOrNull(Data::map($this->raw, 'meta'), 'next_after');
+        return $this->hasMore() ? Data::stringOrNull(Data::map($this->raw, 'meta'), 'next_after') : null;
     }
 
     /**

@@ -288,7 +288,7 @@ final class IntegrationApi
      * @throws \InvalidArgumentException on a limit outside 1 to 5000 or an empty `$after` (pass null for the first page)
      * @throws IndexNotFoundException
      * @throws ApiException `unexpected_response` on an answer without `meta.has_more`, with `has_more` but no
-     *         `next_after`, or with an item without a `product_uid` or an integer `revision`
+     *         `next_after`, or with an item without a `product_uid` or a whole-number `revision`
      * @throws InstafindException
      */
     public function storedProductIds(string $indexId, ?string $after = null, int $limit = 1000): StoredProductIdsPage
@@ -310,7 +310,7 @@ final class IntegrationApi
             throw self::unexpected('more product ids to follow but no cursor for them', $data);
         }
         foreach ($data['data'] as $item) {
-            if (!is_array($item) || !is_string($item['product_uid'] ?? null) || $item['product_uid'] === '' || !is_int($item['revision'] ?? null)) {
+            if (!is_array($item) || !is_string($item['product_uid'] ?? null) || $item['product_uid'] === '' || !self::isWholeNumber($item['revision'] ?? null)) {
                 // A dropped item would leave a product out of a reconcile.
                 throw self::unexpected('a product id item without a product_uid or an integer revision', $data);
             }
@@ -570,11 +570,20 @@ final class IntegrationApi
         // The backend's WriteResult::total(): one status per id. A delete
         // never reports `filtered`, but it is part of the total.
         $total = $write->successful() + $write->filtered() + $write->pending() + $write->failed();
-        if (!is_array($data['results'] ?? null) || count($data['results']) !== $sent || $total !== $sent) {
+        if (!is_array($data['results'] ?? null) || count($write->results()) !== $sent || $total !== $sent || count($write->errors()) !== $write->failed()) {
             throw self::unexpected("an answer to a delete of $sent ids that does not account for them", $data);
         }
 
         return $write;
+    }
+
+    /**
+     * An integer, or a float without a fraction: a revision above
+     * PHP_INT_MAX decodes as a float on 32-bit PHP.
+     */
+    private static function isWholeNumber(mixed $value): bool
+    {
+        return is_int($value) || (is_float($value) && is_finite($value) && floor($value) === $value);
     }
 
     /**
@@ -627,9 +636,10 @@ final class IntegrationApi
             }
             // storedProductIds() refused a has_more page without a cursor.
             $next = (string) $page->nextAfter();
-            if ($next === $after) {
-                // A cursor that does not move would walk the same page forever.
-                throw self::unexpected('the same cursor twice', $page->raw());
+            if ($after !== null && strcmp($next, $after) <= 0) {
+                // Ids come in byte order, so the cursor only moves forward; one
+                // that stays or goes back (A, B, A) would walk forever.
+                throw self::unexpected('a cursor that does not move forward', $page->raw());
             }
             $after = $next;
         } while (true);

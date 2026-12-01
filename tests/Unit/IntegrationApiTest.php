@@ -368,23 +368,52 @@ final class IntegrationApiTest extends TestCase
     {
         $this->transport->queueJson(200, ['data' => [['product_uid' => 'A1', 'revision' => 1]], 'meta' => ['limit' => 1, 'has_more' => false, 'next_after' => 'A1']]);
 
-        self::assertCount(1, iterator_to_array($this->api->eachStoredProductId(self::INDEX, 1), false));
+        $walk = iterator_to_array($this->api->eachStoredProductId(self::INDEX, 1), false);
+        self::assertCount(1, $walk);
         self::assertCount(1, $this->transport->requests());
+
+        $this->transport->queueJson(200, ['data' => [], 'meta' => ['limit' => 1, 'has_more' => false, 'next_after' => 'A1']]);
+        self::assertNull($this->api->storedProductIds(self::INDEX)->nextAfter(), 'no cursor on the last page');
     }
 
-    public function testEachStoredProductIdStopsOnACursorThatDoesNotMove(): void
+    /**
+     * @return iterable<string, array{list<string>}>
+     */
+    public static function cursorsThatDoNotMoveForward(): iterable
     {
-        $this->transport->queueJson(200, ['data' => [['product_uid' => 'A1', 'revision' => 1]], 'meta' => ['limit' => 1, 'has_more' => true, 'next_after' => 'A1']]);
-        $this->transport->queueJson(200, ['data' => [['product_uid' => 'A1', 'revision' => 1]], 'meta' => ['limit' => 1, 'has_more' => true, 'next_after' => 'A1']]);
+        yield 'the same twice' => [['A1', 'A1']];
+        yield 'a cycle' => [['A1', 'B2', 'A1']];
+        yield 'backwards in byte order' => [['b', 'B']];
+    }
+
+    /**
+     * @param list<string> $cursors
+     */
+    #[DataProvider('cursorsThatDoNotMoveForward')]
+    public function testEachStoredProductIdStopsOnACursorThatDoesNotMoveForward(array $cursors): void
+    {
+        foreach ($cursors as $cursor) {
+            $this->transport->queueJson(200, ['data' => [['product_uid' => $cursor, 'revision' => 1]], 'meta' => ['limit' => 1, 'has_more' => true, 'next_after' => $cursor]]);
+        }
 
         try {
             iterator_to_array($this->api->eachStoredProductId(self::INDEX, 1), false);
             self::fail('The walk did not stop.');
         } catch (ApiException $e) {
             self::assertSame(ApiException::UNEXPECTED_RESPONSE, $e->errorCode());
-            self::assertStringContainsString('same cursor', $e->getMessage());
+            self::assertStringContainsString('does not move forward', $e->getMessage());
         }
-        self::assertCount(2, $this->transport->requests());
+        self::assertCount(count($cursors), $this->transport->requests(), 'it stops at the first page that goes back');
+    }
+
+    public function testAWholeNumberFloatRevisionIsAccepted(): void
+    {
+        // An integer above PHP_INT_MAX decodes as a float on 32-bit PHP.
+        $this->transport->queue(new Response(200, ['content-type' => 'application/json'], '{"data":[{"product_uid":"A1","revision":3.0},{"product_uid":"B2","revision":1e30}],"meta":{"limit":2,"has_more":false,"next_after":null}}'));
+
+        $ids = $this->api->storedProductIds(self::INDEX)->ids();
+        self::assertSame(3, $ids[0]->revision());
+        self::assertSame(PHP_INT_MAX, $ids[1]->revision());
     }
 
     /**
@@ -506,6 +535,9 @@ final class IntegrationApiTest extends TestCase
         yield 'counts over the ids' => [['successful' => 2, 'filtered' => 0, 'pending' => 1, 'failed' => 0, 'results' => [['id' => 'A1', 'status' => 'ok'], ['id' => 'B2', 'status' => 'ok']]]];
         yield 'counts right, results empty' => [['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => []]];
         yield 'counts right, results short' => [['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => [['id' => 'A1', 'status' => 'ok']]]];
+        yield 'non-object results' => [['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => ['A1', 'B2']]];
+        yield 'failed without its errors' => [['successful' => 1, 'filtered' => 0, 'pending' => 0, 'failed' => 1, 'results' => [['id' => 'A1', 'status' => 'ok'], ['id' => 'B2', 'status' => 'ok']]]];
+        yield 'errors without failed' => [['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => [['id' => 'A1', 'status' => 'ok'], ['id' => 'B2', 'status' => 'error', 'reason' => 'invalid_id']]]];
         yield 'filtered on top of the ids' => [['successful' => 2, 'filtered' => 1, 'pending' => 0, 'failed' => 0, 'results' => [['id' => 'A1', 'status' => 'ok'], ['id' => 'B2', 'status' => 'ok']]]];
     }
 

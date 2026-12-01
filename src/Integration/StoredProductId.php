@@ -23,9 +23,17 @@ final class StoredProductId
         return Data::string($this->raw, 'product_uid');
     }
 
-    /** Grows with every write of the product. */
+    /**
+     * Grows with every write of the product. On 32-bit PHP, a revision above
+     * PHP_INT_MAX reads as PHP_INT_MAX.
+     */
     public function revision(): int
     {
+        $revision = $this->raw['revision'] ?? null;
+        if (is_float($revision) && $revision >= (float) PHP_INT_MAX) {
+            return PHP_INT_MAX;
+        }
+
         return Data::int($this->raw, 'revision');
     }
 
