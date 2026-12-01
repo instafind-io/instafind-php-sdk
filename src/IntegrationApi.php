@@ -287,6 +287,7 @@ final class IntegrationApi
      *
      * @throws \InvalidArgumentException on a limit outside 1 to 5000
      * @throws IndexNotFoundException
+     * @throws ApiException `unexpected_response` on an answer without `meta.has_more`
      * @throws InstafindException
      */
     public function storedProductIds(string $indexId, ?string $after = null, int $limit = 1000): StoredProductIdsPage
@@ -295,7 +296,14 @@ final class IntegrationApi
             throw new \InvalidArgumentException('A page holds 1 to ' . self::MAX_ID_PAGE . ' ids.');
         }
 
-        return new StoredProductIdsPage($this->forIndex($indexId, 'GET', '/stored-product-ids', null, null, ['after' => $after, 'limit' => $limit]));
+        $data = $this->forIndex($indexId, 'GET', '/stored-product-ids', null, null, ['after' => $after, 'limit' => $limit]);
+        $meta = $data['meta'] ?? null;
+        if (!is_array($data['data'] ?? null) || !is_array($meta) || !is_bool($meta['has_more'] ?? null)) {
+            // Without has_more, a page cut short would look like the last one.
+            throw new ApiException('Instafind sent a page of product ids without data, meta or meta.has_more.', 200, ApiException::UNEXPECTED_RESPONSE, null, (string) json_encode($data));
+        }
+
+        return new StoredProductIdsPage($data);
     }
 
     /**
@@ -473,8 +481,11 @@ final class IntegrationApi
 
     /**
      * Delete any number of products of an API-sourced index, in requests of
-     * up to 500 ids. An id the index never held counts as deleted. Repeated
-     * ids are sent once; an empty list sends nothing. Needs `products:delete`.
+     * up to 500 ids. An id the index never held counts as deleted. Ids are
+     * trimmed as Instafind trims them (spaces, tabs, line breaks, NUL and
+     * vertical tab at either end; nothing else, so a zero-width space stays
+     * part of the id) and repeated ones are sent once. An empty list sends
+     * nothing. Needs `products:delete`.
      * Products are gone from search within seconds; `$refresh` applies to the
      * last request only, so {@see RefreshMode::WaitFor} returns once all are.
      *
@@ -487,19 +498,17 @@ final class IntegrationApi
      *
      * @param array<int|string> $productIds integer ids are sent as strings
      *
-     * @throws \InvalidArgumentException on an empty id, before anything is sent
+     * @throws \InvalidArgumentException before anything is sent, on an id that
+     *         is neither a string nor an int, is empty after trimming, is not
+     *         valid UTF-8 or holds a NUL byte
      * @throws IndexNotFoundException
      * @throws InstafindException the first refused request, unless the listener carries on
      */
     public function deleteProducts(string $indexId, array $productIds, ?RefreshMode $refresh = null, ?BulkListener $listener = null): BulkResult
     {
         $ids = [];
-        foreach ($productIds as $id) {
-            $id = (string) $id;
-            if ($id === '') {
-                throw new \InvalidArgumentException('A product id cannot be empty.');
-            }
-            $ids[$id] = $id;
+        foreach ($productIds as $raw) {
+            $ids[$id = self::productIdToDelete($raw)] = $id;
         }
 
         $result = BulkResult::empty();
@@ -530,6 +539,30 @@ final class IntegrationApi
     }
 
     // --------------------------------------------------------------- plumbing
+
+    /**
+     * An id as Instafind keys it: PHP's default trim(), as the backend's
+     * CanonicalProductId does, so ids that differ only there are one.
+     */
+    private static function productIdToDelete(mixed $raw): string
+    {
+        if (!is_string($raw) && !is_int($raw)) {
+            throw new \InvalidArgumentException('A product id is a string or an int, not ' . get_debug_type($raw) . '.');
+        }
+        $raw = (string) $raw;
+        if (str_contains($raw, "\0")) {
+            throw new \InvalidArgumentException('A product id cannot hold a NUL byte.');
+        }
+        if (preg_match('//u', $raw) !== 1) {
+            throw new \InvalidArgumentException('A product id must be valid UTF-8.');
+        }
+        $id = trim($raw);
+        if ($id === '') {
+            throw new \InvalidArgumentException('A product id cannot be empty.');
+        }
+
+        return $id;
+    }
 
     /**
      * @return \Generator<int, StoredProductId, mixed, void>

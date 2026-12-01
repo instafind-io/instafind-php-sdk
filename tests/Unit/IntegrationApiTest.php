@@ -22,6 +22,7 @@ use Instafind\Sdk\Schema\FieldType;
 use Instafind\Sdk\Schema\IndexSchema;
 use Instafind\Sdk\Testing\MockTransport;
 use Instafind\Sdk\Tests\Fixtures\RecordingSleeper;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class IntegrationApiTest extends TestCase
@@ -333,6 +334,36 @@ final class IntegrationApiTest extends TestCase
         iterator_to_array($this->api->eachStoredProductId(self::INDEX, 1), false);
     }
 
+    /**
+     * @return iterable<string, array{array<string, mixed>}>
+     */
+    public static function pagesWithoutHasMore(): iterable
+    {
+        yield 'no meta' => [['data' => [['product_uid' => 'A1', 'revision' => 1]]]];
+        yield 'no has_more' => [['data' => [['product_uid' => 'A1', 'revision' => 1]], 'meta' => ['limit' => 1000, 'next_after' => null]]];
+        yield 'has_more not a boolean' => [['data' => [], 'meta' => ['has_more' => 'false']]];
+        yield 'no data' => [['meta' => ['has_more' => false, 'next_after' => null]]];
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    #[DataProvider('pagesWithoutHasMore')]
+    public function testAPageWithoutHasMoreIsNotTakenAsTheLast(array $body): void
+    {
+        $this->transport->queueJson(200, $body);
+        try {
+            iterator_to_array($this->api->eachStoredProductId(self::INDEX), false);
+            self::fail('The walk ended silently.');
+        } catch (ApiException $e) {
+            self::assertSame(ApiException::UNEXPECTED_RESPONSE, $e->errorCode());
+        }
+
+        $this->transport->queueJson(200, $body);
+        $this->expectException(ApiException::class);
+        $this->api->storedProductIds(self::INDEX);
+    }
+
     public function testStoredProductIdsErrors(): void
     {
         $this->transport->queueJson(409, ['error' => 'index_not_api_sourced', 'message' => 'This index is not API-sourced.']);
@@ -382,14 +413,44 @@ final class IntegrationApiTest extends TestCase
         self::assertTrue($result->isClean());
     }
 
-    public function testDeleteProductsRefusesAnEmptyIdBeforeSending(): void
+    /**
+     * @return iterable<string, array{mixed}>
+     */
+    public static function unusableIds(): iterable
     {
-        $this->expectException(\InvalidArgumentException::class);
+        yield 'empty' => [''];
+        yield 'whitespace only' => [" \t\n\r\x0B "];
+        yield 'true' => [true];
+        yield 'float' => [1.0];
+        yield 'null' => [null];
+        yield 'array' => [['A1']];
+        yield 'NUL byte' => ["A\0B"];
+        yield 'invalid UTF-8' => ["A\xC3"];
+    }
+
+    #[DataProvider('unusableIds')]
+    public function testDeleteProductsRefusesAnUnusableIdBeforeSendingAnything(mixed $id): void
+    {
+        // 600 good ids first: the bad one sits in the second chunk, yet the
+        // first chunk is not sent either.
+        $ids = [...array_map(static fn(int $i): string => 'p' . $i, range(1, 600)), $id];
         try {
-            $this->api->deleteProducts(self::INDEX, ['A1', '']);
-        } finally {
-            self::assertSame([], $this->transport->requests());
+            /** @phpstan-ignore argument.type */
+            $this->api->deleteProducts(self::INDEX, $ids);
+            self::fail('The id was accepted.');
+        } catch (\InvalidArgumentException) {
         }
+        self::assertSame([], $this->transport->requests());
+    }
+
+    public function testDeleteProductsTrimsLikeInstafindBeforeDeduplicating(): void
+    {
+        $this->transport->queueJson(200, ['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => []]);
+
+        $this->api->deleteProducts(self::INDEX, ['A1', "A1\n", " A1\t", "\x0BA1\r", "B2\u{200B}", 'B2']);
+
+        // A zero-width space is not trimmed: "B2\u{200B}" is another product.
+        self::assertSame(['product_ids' => ['A1', "B2\u{200B}", 'B2']], json_decode((string) $this->transport->lastRequest()->body(), true));
     }
 
     /**

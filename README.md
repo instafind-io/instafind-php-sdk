@@ -147,16 +147,23 @@ $published = array_flip($shop->publishedProductIds());
 
 // 3. The difference, with a brake: refuse to delete more than a share of the
 //    index you choose, so an empty or broken export cannot wipe it.
-$stale = array_keys(array_diff_key($held, $published));
+$stale = array_map('strval', array_keys(array_diff_key($held, $published)));
 if (count($stale) > 0.2 * count($held)) {
     throw new RuntimeException(count($stale) . ' of ' . count($held) . ' products would go; check the export first.');
 }
+
+// 4. Re-check right before deleting: a product republished since step 2
+//    must stay. Ask the shop about these ids only, not the whole catalogue.
+$stale = array_values(array_diff($stale, $shop->publishedAmong($stale)));
 $result = $api->deleteProducts($indexId, $stale);
 printf("%d deleted, %d refused\n", $result->successful() + $result->pending(), $result->failed());
 ```
 
-An id the index no longer holds counts as deleted, so running this twice is
-safe. For a catalogue too large for one array, compare in sorted order: the
+The delete is not atomic with your catalogue: a product republished between
+step 4 and the delete is still deleted. Keep step 4 next to the delete, and
+let the shop's next write of that product (an upsert re-adds it) or the next
+reconcile run put it back. An id the index no longer holds counts as deleted,
+so running this twice is safe. For a catalogue too large for one array, compare in sorted order: the
 walk yields ids in byte order (`strcmp`).
 
 The integration API also covers fields, search behaviours, filter value trees,

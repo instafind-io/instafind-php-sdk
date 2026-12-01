@@ -186,9 +186,11 @@ final class OpenApiContractTest extends TestCase
      */
     private static function sendEverything(): array
     {
-        $transport = new MockTransport(static fn(Request $r): Response => $r->method() === 'DELETE'
-            ? new Response(204)
-            : new Response(200, [], '{"data":{}}'));
+        $transport = new MockTransport(static fn(Request $r): Response => match (true) {
+            $r->method() === 'DELETE' => new Response(204),
+            str_contains($r->url(), '/stored-product-ids') => new Response(200, [], '{"data":[],"meta":{"limit":10,"has_more":false,"next_after":null}}'),
+            default => new Response(200, [], '{"data":{}}'),
+        });
         $options = new ClientOptions(transport: $transport);
         $public = new PublicApi('https://platform.example', $options);
         $integration = new IntegrationApi('https://platform.example', new StaticKey('ifk_x'), $options);
