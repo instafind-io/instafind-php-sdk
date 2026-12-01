@@ -189,6 +189,7 @@ final class OpenApiContractTest extends TestCase
         $transport = new MockTransport(static fn(Request $r): Response => match (true) {
             $r->method() === 'DELETE' => new Response(204),
             str_contains($r->url(), '/stored-product-ids') => new Response(200, [], '{"data":[],"meta":{"limit":10,"has_more":false,"next_after":null}}'),
+            str_contains($r->url(), '/products/delete') => new Response(200, [], '{"successful":1,"filtered":0,"pending":0,"failed":0,"results":[{"id":"1","status":"ok"}]}'),
             default => new Response(200, [], '{"data":{}}'),
         });
         $options = new ClientOptions(transport: $transport);

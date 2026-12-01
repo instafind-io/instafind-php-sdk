@@ -244,12 +244,14 @@ final class LiveApiTest extends TestCase
     {
         [$first, $rest] = [self::PRODUCT_IDS[0], array_slice(self::PRODUCT_IDS, 1)];
         $this->api()->deleteProduct(self::$indexId, $first);
+        self::$written = $rest;
         $result = $this->api()->deleteProducts(self::$indexId, [...$rest, 'sdk-ci-never-written'], RefreshMode::WaitFor);
-        self::$written = [];
         self::assertTrue($result->isClean(), 'Rejected: ' . json_encode(array_map(static fn($e): ?string => $e->reason(), $result->errors())));
         self::assertSame(count($rest) + 1, $result->successful() + $result->pending(), 'an id never held is a success');
         self::assertNull($this->api()->storedProduct(self::$indexId, $first));
         self::assertSame([], $this->ciIdsHeld());
+        // Only now: a failed assertion leaves them to tearDownAfterClass.
+        self::$written = [];
     }
 
     /**

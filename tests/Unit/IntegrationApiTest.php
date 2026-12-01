@@ -364,6 +364,40 @@ final class IntegrationApiTest extends TestCase
         $this->api->storedProductIds(self::INDEX);
     }
 
+    /**
+     * @return iterable<string, array{mixed}>
+     */
+    public static function unusableIdItems(): iterable
+    {
+        yield 'not an object' => ['A1'];
+        yield 'no product_uid' => [['revision' => 1]];
+        yield 'empty product_uid' => [['product_uid' => '', 'revision' => 1]];
+        yield 'numeric product_uid' => [['product_uid' => 7, 'revision' => 1]];
+    }
+
+    #[DataProvider('unusableIdItems')]
+    public function testAnIdItemWithoutAProductUidIsRefused(mixed $item): void
+    {
+        $this->transport->queueJson(200, ['data' => [['product_uid' => 'A1', 'revision' => 1], $item], 'meta' => ['limit' => 1000, 'has_more' => false, 'next_after' => null]]);
+
+        try {
+            $this->api->storedProductIds(self::INDEX);
+            self::fail('The item was accepted.');
+        } catch (ApiException $e) {
+            self::assertSame(ApiException::UNEXPECTED_RESPONSE, $e->errorCode());
+        }
+    }
+
+    public function testAnEmptyCursorIsRefused(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        try {
+            $this->api->storedProductIds(self::INDEX, '');
+        } finally {
+            self::assertSame([], $this->transport->requests());
+        }
+    }
+
     public function testStoredProductIdsErrors(): void
     {
         $this->transport->queueJson(409, ['error' => 'index_not_api_sourced', 'message' => 'This index is not API-sourced.']);
@@ -402,6 +436,46 @@ final class IntegrationApiTest extends TestCase
         self::assertSame(2, $result->sent());
         self::assertSame(1, $result->batches());
         self::assertTrue($result->isClean());
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>}>
+     */
+    public static function unreadableDeleteAnswers(): iterable
+    {
+        yield 'empty object' => [[]];
+        yield 'no results' => [['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0]];
+        yield 'counts short of the ids' => [['successful' => 1, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => [['id' => 'A1', 'status' => 'ok']]]];
+        yield 'counts over the ids' => [['successful' => 2, 'filtered' => 0, 'pending' => 1, 'failed' => 0, 'results' => []]];
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    #[DataProvider('unreadableDeleteAnswers')]
+    public function testAnUnreadableDeleteAnswerIsNotACleanRun(array $body): void
+    {
+        $this->transport->queueJson(200, $body);
+        try {
+            $this->api->deleteProducts(self::INDEX, ['A1', 'B2']);
+            self::fail('The answer passed as clean.');
+        } catch (ApiException $e) {
+            self::assertSame(ApiException::UNEXPECTED_RESPONSE, $e->errorCode());
+        }
+
+        // With a listener that carries on, it counts as a refused batch.
+        $this->transport->queueJson(200, $body);
+        $listener = new class implements BulkListener {
+            public function batchLoaded(int $documents, BulkResult $running): void {}
+
+            public function batchFailed(int $documents, InstafindException $failure): bool
+            {
+                return true;
+            }
+        };
+        $result = $this->api->deleteProducts(self::INDEX, ['A1', 'B2'], listener: $listener);
+        self::assertFalse($result->isClean());
+        self::assertSame(2, $result->failed());
     }
 
     public function testDeletingNoProductsSendsNothing(): void
@@ -445,7 +519,7 @@ final class IntegrationApiTest extends TestCase
 
     public function testDeleteProductsTrimsLikeInstafindBeforeDeduplicating(): void
     {
-        $this->transport->queueJson(200, ['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => []]);
+        $this->transport->queueJson(200, ['successful' => 3, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => []]);
 
         $this->api->deleteProducts(self::INDEX, ['A1', "A1\n", " A1\t", "\x0BA1\r", "B2\u{200B}", 'B2']);
 

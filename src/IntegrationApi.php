@@ -285,9 +285,9 @@ final class IntegrationApi
      * `products:read`; another kind of index answers 409
      * `index_not_api_sourced`.
      *
-     * @throws \InvalidArgumentException on a limit outside 1 to 5000
+     * @throws \InvalidArgumentException on a limit outside 1 to 5000 or an empty `$after` (pass null for the first page)
      * @throws IndexNotFoundException
-     * @throws ApiException `unexpected_response` on an answer without `meta.has_more`
+     * @throws ApiException `unexpected_response` on an answer without `meta.has_more`, or with an item without a `product_uid`
      * @throws InstafindException
      */
     public function storedProductIds(string $indexId, ?string $after = null, int $limit = 1000): StoredProductIdsPage
@@ -295,12 +295,21 @@ final class IntegrationApi
         if ($limit < 1 || $limit > self::MAX_ID_PAGE) {
             throw new \InvalidArgumentException('A page holds 1 to ' . self::MAX_ID_PAGE . ' ids.');
         }
+        if ($after === '') {
+            throw new \InvalidArgumentException('An empty cursor would read the first page again; pass null for the first page.');
+        }
 
         $data = $this->forIndex($indexId, 'GET', '/stored-product-ids', null, null, ['after' => $after, 'limit' => $limit]);
         $meta = $data['meta'] ?? null;
         if (!is_array($data['data'] ?? null) || !is_array($meta) || !is_bool($meta['has_more'] ?? null)) {
             // Without has_more, a page cut short would look like the last one.
             throw new ApiException('Instafind sent a page of product ids without data, meta or meta.has_more.', 200, ApiException::UNEXPECTED_RESPONSE, null, (string) json_encode($data));
+        }
+        foreach ($data['data'] as $item) {
+            if (!is_array($item) || !is_string($item['product_uid'] ?? null) || $item['product_uid'] === '') {
+                // A dropped item would leave a product out of a reconcile.
+                throw new ApiException('Instafind sent a product id item without a product_uid.', 200, ApiException::UNEXPECTED_RESPONSE, null, (string) json_encode($data));
+            }
         }
 
         return new StoredProductIdsPage($data);
@@ -482,19 +491,24 @@ final class IntegrationApi
     /**
      * Delete any number of products of an API-sourced index, in requests of
      * up to 500 ids. An id the index never held counts as deleted. Ids are
-     * trimmed as Instafind trims them (spaces, tabs, line breaks, NUL and
+     * trimmed as Instafind trims them (spaces, tabs, line breaks and
      * vertical tab at either end; nothing else, so a zero-width space stays
      * part of the id) and repeated ones are sent once. An empty list sends
      * nothing. Needs `products:delete`.
      * Products are gone from search within seconds; `$refresh` applies to the
      * last request only, so {@see RefreshMode::WaitFor} returns once all are.
+     * If that last request is refused and the listener carries on, nothing
+     * waited.
      *
      * The answer of each request is the one {@see self::upsertProducts()}
      * gets, summed in a {@see BulkResult}: ids rejected inside a 200 are in
      * {@see BulkResult::errors()}. Without a listener, the first refused
      * request throws; with one, {@see BulkListener::batchFailed()} decides,
      * as with the {@see BulkLoader}. Temporary answers (429, 503) and lost
-     * answers are repeated like every idempotent request.
+     * answers are repeated like every idempotent request. A 200 whose
+     * `results` are missing, or whose counts do not add up to the ids sent,
+     * is refused as {@see ApiException} `unexpected_response`, never counted
+     * as a clean request.
      *
      * @param array<int|string> $productIds integer ids are sent as strings
      *
@@ -517,7 +531,7 @@ final class IntegrationApi
         foreach ($chunks as $i => $chunk) {
             $query = ['refresh' => $i === $last ? $refresh?->value : null];
             try {
-                $result = $result->withWrite(new BulkWriteResult($this->forIndex($indexId, 'POST', '/products/delete', ['product_ids' => $chunk], true, $query)), count($chunk));
+                $result = $result->withWrite(self::readDeleteAnswer($this->forIndex($indexId, 'POST', '/products/delete', ['product_ids' => $chunk], true, $query), count($chunk)), count($chunk));
             } catch (InstafindException $e) {
                 if ($listener === null || !$listener->batchFailed(count($chunk), $e)) {
                     throw $e;
@@ -539,6 +553,22 @@ final class IntegrationApi
     }
 
     // --------------------------------------------------------------- plumbing
+
+    /**
+     * A bulk delete's answer, refused unless it accounts for every id: an
+     * unreadable 200 must not pass as "deleted nothing, no errors".
+     *
+     * @param array<string, mixed> $data
+     */
+    private static function readDeleteAnswer(array $data, int $sent): BulkWriteResult
+    {
+        $write = new BulkWriteResult($data);
+        if (!is_array($data['results'] ?? null) || $write->successful() + $write->pending() + $write->failed() !== $sent) {
+            throw new ApiException("Instafind's answer to a delete of $sent ids does not account for them.", 200, ApiException::UNEXPECTED_RESPONSE, null, (string) json_encode($data));
+        }
+
+        return $write;
+    }
 
     /**
      * An id as Instafind keys it: PHP's default trim(), as the backend's
