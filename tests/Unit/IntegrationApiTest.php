@@ -325,13 +325,66 @@ final class IntegrationApiTest extends TestCase
         self::assertStringEndsWith('/stored-product-ids?limit=5000', $this->transport->lastRequest()->url());
     }
 
+    /**
+     * @return iterable<string, array{mixed}>
+     */
+    public static function missingCursors(): iterable
+    {
+        yield 'null' => [null];
+        yield 'empty' => [''];
+        yield 'not a string' => [7];
+        yield 'absent' => ['absent'];
+    }
+
+    /**
+     * A broken page is the server's fault: unexpected_response, never the
+     * \InvalidArgumentException of a caller's empty cursor.
+     */
+    #[DataProvider('missingCursors')]
+    public function testHasMoreWithoutACursorIsAnUnexpectedResponse(mixed $nextAfter): void
+    {
+        $meta = ['limit' => 1, 'has_more' => true, 'next_after' => $nextAfter];
+        if ($nextAfter === 'absent') {
+            unset($meta['next_after']);
+        }
+        $page = ['data' => [['product_uid' => 'A1', 'revision' => 1]], 'meta' => $meta];
+
+        foreach ([
+            fn() => $this->api->storedProductIds(self::INDEX, null, 1),
+            fn() => iterator_to_array($this->api->eachStoredProductId(self::INDEX, 1), false),
+        ] as $call) {
+            $this->transport->queueJson(200, $page);
+            try {
+                $call();
+                self::fail('The page was accepted.');
+            } catch (ApiException $e) {
+                self::assertSame(ApiException::UNEXPECTED_RESPONSE, $e->errorCode());
+            }
+        }
+        self::assertCount(2, $this->transport->requests(), 'the walk stops at the broken page');
+    }
+
+    public function testTheLastPageNeedsNoCursor(): void
+    {
+        $this->transport->queueJson(200, ['data' => [['product_uid' => 'A1', 'revision' => 1]], 'meta' => ['limit' => 1, 'has_more' => false, 'next_after' => 'A1']]);
+
+        self::assertCount(1, iterator_to_array($this->api->eachStoredProductId(self::INDEX, 1), false));
+        self::assertCount(1, $this->transport->requests());
+    }
+
     public function testEachStoredProductIdStopsOnACursorThatDoesNotMove(): void
     {
-        $this->transport->queueJson(200, ['data' => [['product_uid' => 'A1', 'revision' => 1]], 'meta' => ['limit' => 1, 'has_more' => true, 'next_after' => null]]);
+        $this->transport->queueJson(200, ['data' => [['product_uid' => 'A1', 'revision' => 1]], 'meta' => ['limit' => 1, 'has_more' => true, 'next_after' => 'A1']]);
+        $this->transport->queueJson(200, ['data' => [['product_uid' => 'A1', 'revision' => 1]], 'meta' => ['limit' => 1, 'has_more' => true, 'next_after' => 'A1']]);
 
-        $this->expectException(ApiException::class);
-        $this->expectExceptionMessage('no new cursor');
-        iterator_to_array($this->api->eachStoredProductId(self::INDEX, 1), false);
+        try {
+            iterator_to_array($this->api->eachStoredProductId(self::INDEX, 1), false);
+            self::fail('The walk did not stop.');
+        } catch (ApiException $e) {
+            self::assertSame(ApiException::UNEXPECTED_RESPONSE, $e->errorCode());
+            self::assertStringContainsString('same cursor', $e->getMessage());
+        }
+        self::assertCount(2, $this->transport->requests());
     }
 
     /**
@@ -373,10 +426,14 @@ final class IntegrationApiTest extends TestCase
         yield 'no product_uid' => [['revision' => 1]];
         yield 'empty product_uid' => [['product_uid' => '', 'revision' => 1]];
         yield 'numeric product_uid' => [['product_uid' => 7, 'revision' => 1]];
+        yield 'no revision' => [['product_uid' => 'B2']];
+        yield 'string revision' => [['product_uid' => 'B2', 'revision' => '3']];
+        yield 'float revision' => [['product_uid' => 'B2', 'revision' => 3.5]];
+        yield 'null revision' => [['product_uid' => 'B2', 'revision' => null]];
     }
 
     #[DataProvider('unusableIdItems')]
-    public function testAnIdItemWithoutAProductUidIsRefused(mixed $item): void
+    public function testAnIdItemWithoutAProductUidOrRevisionIsRefused(mixed $item): void
     {
         $this->transport->queueJson(200, ['data' => [['product_uid' => 'A1', 'revision' => 1], $item], 'meta' => ['limit' => 1000, 'has_more' => false, 'next_after' => null]]);
 
@@ -446,7 +503,10 @@ final class IntegrationApiTest extends TestCase
         yield 'empty object' => [[]];
         yield 'no results' => [['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0]];
         yield 'counts short of the ids' => [['successful' => 1, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => [['id' => 'A1', 'status' => 'ok']]]];
-        yield 'counts over the ids' => [['successful' => 2, 'filtered' => 0, 'pending' => 1, 'failed' => 0, 'results' => []]];
+        yield 'counts over the ids' => [['successful' => 2, 'filtered' => 0, 'pending' => 1, 'failed' => 0, 'results' => [['id' => 'A1', 'status' => 'ok'], ['id' => 'B2', 'status' => 'ok']]]];
+        yield 'counts right, results empty' => [['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => []]];
+        yield 'counts right, results short' => [['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => [['id' => 'A1', 'status' => 'ok']]]];
+        yield 'filtered on top of the ids' => [['successful' => 2, 'filtered' => 1, 'pending' => 0, 'failed' => 0, 'results' => [['id' => 'A1', 'status' => 'ok'], ['id' => 'B2', 'status' => 'ok']]]];
     }
 
     /**
@@ -476,6 +536,41 @@ final class IntegrationApiTest extends TestCase
         $result = $this->api->deleteProducts(self::INDEX, ['A1', 'B2'], listener: $listener);
         self::assertFalse($result->isClean());
         self::assertSame(2, $result->failed());
+    }
+
+    /**
+     * A bulk delete's 200 as the backend builds it: one result per id.
+     *
+     * @param list<string>          $ok
+     * @param array<string, string> $errors id => reason
+     * @param array<string, string> $pending id => reason
+     *
+     * @return array<string, mixed>
+     */
+    private static function deleteAnswer(array $ok, array $errors = [], array $pending = []): array
+    {
+        $results = [];
+        foreach ($errors as $id => $reason) {
+            $results[] = ['id' => (string) $id, 'status' => 'error', 'reason' => $reason];
+        }
+        foreach ($ok as $id) {
+            $results[] = ['id' => $id, 'status' => 'ok'];
+        }
+        foreach ($pending as $id => $reason) {
+            $results[] = ['id' => (string) $id, 'status' => 'pending', 'reason' => $reason];
+        }
+
+        return ['successful' => count($ok), 'filtered' => 0, 'pending' => count($pending), 'failed' => count($errors), 'results' => $results, 'meta' => ['duration_ms' => 1, 'refresh_policy' => 'none']];
+    }
+
+    public function testADeleteAnswerWithPendingAndRejectedIdsAddsUp(): void
+    {
+        $this->transport->queueJson(200, self::deleteAnswer(['A1'], ['B2' => 'invalid_id'], ['C3' => 'search unreachable']));
+
+        $result = $this->api->deleteProducts(self::INDEX, ['A1', 'B2', 'C3']);
+
+        self::assertSame([1, 1, 1], [$result->successful(), $result->pending(), $result->failed()]);
+        self::assertSame('invalid_id', $result->errors()[0]->reason());
     }
 
     public function testDeletingNoProductsSendsNothing(): void
@@ -519,7 +614,7 @@ final class IntegrationApiTest extends TestCase
 
     public function testDeleteProductsTrimsLikeInstafindBeforeDeduplicating(): void
     {
-        $this->transport->queueJson(200, ['successful' => 3, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => []]);
+        $this->transport->queueJson(200, self::deleteAnswer(['A1', "B2\u{200B}", 'B2']));
 
         $this->api->deleteProducts(self::INDEX, ['A1', "A1\n", " A1\t", "\x0BA1\r", "B2\u{200B}", 'B2']);
 
@@ -562,8 +657,8 @@ final class IntegrationApiTest extends TestCase
 
     public function testDeleteProductsSumsTheChunksAndTheirRejections(): void
     {
-        $this->transport->queueJson(200, ['successful' => 499, 'filtered' => 0, 'pending' => 0, 'failed' => 1, 'results' => [['id' => 'p1', 'status' => 'error', 'reason' => 'locked']]]);
-        $this->transport->queueJson(200, ['successful' => 1, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => [['id' => 'p501', 'status' => 'ok']]]);
+        $this->transport->queueJson(200, self::deleteAnswer(array_map(static fn(int $i): string => 'p' . $i, range(2, 500)), ['p1' => 'locked']));
+        $this->transport->queueJson(200, self::deleteAnswer(['p501']));
 
         $result = $this->api->deleteProducts(self::INDEX, array_map(static fn(int $i): string => 'p' . $i, range(1, 501)), RefreshMode::WaitFor);
 
@@ -581,7 +676,7 @@ final class IntegrationApiTest extends TestCase
     {
         $this->transport->queueJson(429, ['error' => 'rate_limited'], ['retry-after' => '1']);
         $this->transport->queueFailure();
-        $this->transport->queueJson(200, ['successful' => 1, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => []]);
+        $this->transport->queueJson(200, self::deleteAnswer(['A1']));
 
         self::assertSame(1, $this->api->deleteProducts(self::INDEX, ['A1'])->successful());
         self::assertCount(3, $this->transport->requests());
@@ -607,7 +702,7 @@ final class IntegrationApiTest extends TestCase
     public function testDeleteProductsCarriesOnWhenTheListenerSaysSo(): void
     {
         $this->transport->queueJson(422, ['error' => 'validation_failed']);
-        $this->transport->queueJson(200, ['successful' => 1, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => []]);
+        $this->transport->queueJson(200, self::deleteAnswer(['p501']));
         $listener = new class implements BulkListener {
             /** @var list<int> */
             public array $loaded = [];

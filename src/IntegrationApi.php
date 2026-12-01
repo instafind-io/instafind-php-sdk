@@ -287,7 +287,8 @@ final class IntegrationApi
      *
      * @throws \InvalidArgumentException on a limit outside 1 to 5000 or an empty `$after` (pass null for the first page)
      * @throws IndexNotFoundException
-     * @throws ApiException `unexpected_response` on an answer without `meta.has_more`, or with an item without a `product_uid`
+     * @throws ApiException `unexpected_response` on an answer without `meta.has_more`, with `has_more` but no
+     *         `next_after`, or with an item without a `product_uid` or an integer `revision`
      * @throws InstafindException
      */
     public function storedProductIds(string $indexId, ?string $after = null, int $limit = 1000): StoredProductIdsPage
@@ -303,12 +304,15 @@ final class IntegrationApi
         $meta = $data['meta'] ?? null;
         if (!is_array($data['data'] ?? null) || !is_array($meta) || !is_bool($meta['has_more'] ?? null)) {
             // Without has_more, a page cut short would look like the last one.
-            throw new ApiException('Instafind sent a page of product ids without data, meta or meta.has_more.', 200, ApiException::UNEXPECTED_RESPONSE, null, (string) json_encode($data));
+            throw self::unexpected('a page of product ids without data, meta or meta.has_more', $data);
+        }
+        if ($meta['has_more'] && (!is_string($meta['next_after'] ?? null) || $meta['next_after'] === '')) {
+            throw self::unexpected('more product ids to follow but no cursor for them', $data);
         }
         foreach ($data['data'] as $item) {
-            if (!is_array($item) || !is_string($item['product_uid'] ?? null) || $item['product_uid'] === '') {
+            if (!is_array($item) || !is_string($item['product_uid'] ?? null) || $item['product_uid'] === '' || !is_int($item['revision'] ?? null)) {
                 // A dropped item would leave a product out of a reconcile.
-                throw new ApiException('Instafind sent a product id item without a product_uid.', 200, ApiException::UNEXPECTED_RESPONSE, null, (string) json_encode($data));
+                throw self::unexpected('a product id item without a product_uid or an integer revision', $data);
             }
         }
 
@@ -563,11 +567,24 @@ final class IntegrationApi
     private static function readDeleteAnswer(array $data, int $sent): BulkWriteResult
     {
         $write = new BulkWriteResult($data);
-        if (!is_array($data['results'] ?? null) || $write->successful() + $write->pending() + $write->failed() !== $sent) {
-            throw new ApiException("Instafind's answer to a delete of $sent ids does not account for them.", 200, ApiException::UNEXPECTED_RESPONSE, null, (string) json_encode($data));
+        // The backend's WriteResult::total(): one status per id. A delete
+        // never reports `filtered`, but it is part of the total.
+        $total = $write->successful() + $write->filtered() + $write->pending() + $write->failed();
+        if (!is_array($data['results'] ?? null) || count($data['results']) !== $sent || $total !== $sent) {
+            throw self::unexpected("an answer to a delete of $sent ids that does not account for them", $data);
         }
 
         return $write;
+    }
+
+    /**
+     * A 2xx answer the SDK cannot rely on.
+     *
+     * @param array<array-key, mixed> $data
+     */
+    private static function unexpected(string $what, array $data): ApiException
+    {
+        return new ApiException("Instafind sent $what.", 200, ApiException::UNEXPECTED_RESPONSE, null, (string) json_encode($data));
     }
 
     /**
@@ -608,10 +625,11 @@ final class IntegrationApi
             if (!$page->hasMore()) {
                 return;
             }
-            $next = $page->nextAfter();
-            if ($next === null || $next === $after) {
+            // storedProductIds() refused a has_more page without a cursor.
+            $next = (string) $page->nextAfter();
+            if ($next === $after) {
                 // A cursor that does not move would walk the same page forever.
-                throw new ApiException('Instafind said more product ids follow but sent no new cursor.', 200, ApiException::UNEXPECTED_RESPONSE, null, (string) json_encode($page->raw()));
+                throw self::unexpected('the same cursor twice', $page->raw());
             }
             $after = $next;
         } while (true);
