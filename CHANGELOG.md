@@ -8,6 +8,14 @@ is public API. Changes are written as files in `changelog.d/`, never here:
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-01
+
+### Added
+
+- `IntegrationApi::storedProductIds()` lists the product ids of an API-sourced index with their revisions, a page of up to 5000 at a time (`StoredProductIdsPage`, `StoredProductId`), and `eachStoredProductId()` walks every page lazily, past the 10,000 products `storedProducts()` reaches. Needs the backend's `GET …/stored-product-ids`.
+- `IntegrationApi::deleteProducts()` deletes any number of products in requests of 500 and sums them in a `BulkResult`, with the `BulkListener` of the bulk loader. Needs the backend's `POST …/products/delete`.
+- The README shows how to reconcile an index with your catalogue.
+
 ## [1.1.0] - 2026-11-30
 
 ### Added
@@ -42,6 +50,7 @@ is public API. Changes are written as files in `changelog.d/`, never here:
 - `RetryPolicy`: temporary answers (429, 503, the "wait and retry" 409s) and unanswered idempotent requests are repeated.
 - Every request sends `User-Agent: instafind-php-sdk/<version> (<integration>/<version>; <site>)` from `UserAgent` and `Sdk::VERSION`.
 
-[Unreleased]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/instafind-io/instafind-php-sdk/releases/tag/v1.0.0
