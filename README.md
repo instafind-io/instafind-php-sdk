@@ -124,6 +124,51 @@ printf("%d successful, %d rejected in %d batches\n", $result->successful(), $res
 ```
 
 Pass a `BulkListener` to report progress and to carry on past a refused batch.
+
+### Reconcile an index with your catalogue
+
+Products you stop publishing stay in the index until you delete them. To
+clean up, list every id the index holds, compare with what you publish, and
+delete the difference. `eachStoredProductId()` walks the whole index a page
+at a time (constant memory, any size; `storedProducts()` stops at the
+10,000th product), and `deleteProducts()` takes any number of ids and sends
+them 500 at a time:
+
+```php
+// 1. Every id the index holds. Both need an API-sourced index.
+$held = [];
+foreach ($api->eachStoredProductId($indexId) as $stored) {
+    $held[$stored->productId()] = true;
+}
+
+// 2. What you publish, read only now that the walk has finished: a product
+//    added during the walk is then in your list and never deleted. Trim the
+//    ids as Instafind does (PHP's trim()): the index holds "SKU-1 " as
+//    "SKU-1", and an untrimmed id would look stale and be deleted.
+$published = array_flip(array_map('trim', $shop->publishedProductIds()));
+
+// 3. The difference, with a brake: refuse to delete more than a share of the
+//    index you choose, so an empty or broken export cannot wipe it.
+$stale = array_map('strval', array_keys(array_diff_key($held, $published)));
+if (count($stale) > 0.2 * count($held)) {
+    throw new RuntimeException(count($stale) . ' of ' . count($held) . ' products would go; check the export first.');
+}
+
+// 4. Re-check right before deleting: a product republished since step 2
+//    must stay. Ask the shop about these ids only, not the whole catalogue
+//    (matching its ids trimmed, as in step 2), and trim what it answers.
+$stale = array_values(array_diff($stale, array_map('trim', $shop->publishedAmong($stale))));
+$result = $api->deleteProducts($indexId, $stale);
+printf("%d deleted, %d refused\n", $result->successful() + $result->pending(), $result->failed());
+```
+
+The delete is not atomic with your catalogue: a product republished between
+step 4 and the delete is still deleted. Keep step 4 next to the delete, and
+let the shop's next write of that product (an upsert re-adds it) or the next
+reconcile run put it back. An id the index no longer holds counts as deleted,
+so running this twice is safe. For a catalogue too large for one array,
+compare in sorted order: the walk yields ids in byte order (`strcmp`).
+
 The integration API also covers fields, search behaviours, filter value trees,
 the campaign page, default filters and templates, stored products, analytics,
 the index summary, orders and customer erasure. See `IntegrationApi` for the
@@ -204,7 +249,7 @@ Every failure of a request extends `Instafind\Sdk\Exception\InstafindException`:
 
 Mistakes in the calling code are PHP's own exceptions and are not meant to be
 caught: `\InvalidArgumentException` for an argument out of range (a limit over
-100, more than 500 products in one `upsertProducts()` call, a bad
+100, more than 500 products in one `upsertProducts()` call, an empty product id, a bad
 `UserAgent` part) and `\LogicException` for a transport that cannot run here
 (`CurlTransport` without `ext-curl`, `WordPressTransport` outside WordPress).
 

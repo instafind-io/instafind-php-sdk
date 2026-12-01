@@ -669,6 +669,111 @@
                 ]
             }
         },
+        "/api/integration/v1/search-indices/{index}/products/delete": {
+            "post": {
+                "tags": [
+                    "Client Product Writes"
+                ],
+                "summary": "Delete products in bulk (idempotent, API-sourced indexes only)",
+                "description": "Deletes up to 500 products by id in one call, with the semantics of the single delete for each: an id that was never stored still succeeds and is recorded as deleted, so a write still in flight cannot bring it back. Answers like the bulk upsert, with one result per id in request order.",
+                "operationId": "07362f52c8c74fcc298c8d8ecab619b6",
+                "parameters": [
+                    {
+                        "name": "index",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "refresh",
+                        "in": "query",
+                        "description": "Search-visibility policy. See POST …/products for full semantics.",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "wait_for",
+                                "immediate"
+                            ]
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "required": [
+                                    "product_ids"
+                                ],
+                                "properties": {
+                                    "product_ids": {
+                                        "type": "array",
+                                        "items": {
+                                            "oneOf": [
+                                                {
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                },
+                                                {
+                                                    "description": "Taken as its decimal string",
+                                                    "type": "integer"
+                                                }
+                                            ]
+                                        },
+                                        "example": [
+                                            "A1",
+                                            "B2"
+                                        ],
+                                        "maxItems": 500,
+                                        "minItems": 1
+                                    }
+                                },
+                                "type": "object"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "Per-item results. `ok`: deleted and gone from search; `pending`: deleted durably, gone from search once the repair catches up; `error`: the id was not usable (`reason`)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ProductWriteResult"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "insufficient_scope: the key lacks products:delete"
+                    },
+                    "404": {
+                        "description": "index_not_found — the index does not exist, is not yours, or is not active"
+                    },
+                    "409": {
+                        "description": "index_not_api_sourced (a feed index: delete one product at a time), or index_not_ready, index_locked or write_conflict — retryable, see Retry-After"
+                    },
+                    "422": {
+                        "description": "Validation (1 to 500 ids, each a non-empty string or an integer), or duplicate_product_ids — the same id appears more than once; nothing was deleted"
+                    },
+                    "429": {
+                        "description": "Rate limited"
+                    },
+                    "503": {
+                        "description": "durable_storage_unavailable — the delete was not accepted"
+                    }
+                },
+                "security": [
+                    {
+                        "apiKey": []
+                    }
+                ]
+            }
+        },
         "/api/integration/v1/search-indices/{index}/products/{productId}": {
             "put": {
                 "tags": [
@@ -813,6 +918,124 @@
                     },
                     "503": {
                         "description": "durable_storage_unavailable (API-sourced only), or backend_unavailable — the search backend failed or refused the delete (feed-sourced); retryable, see Retry-After"
+                    }
+                },
+                "security": [
+                    {
+                        "apiKey": []
+                    }
+                ]
+            }
+        },
+        "/api/integration/v1/search-indices/{index}/stored-product-ids": {
+            "get": {
+                "tags": [
+                    "Stored Products"
+                ],
+                "summary": "List every stored product id",
+                "description": "Every product id the durable store of an API-sourced index holds, in byte order of the id, a page at a time. Pass the previous page's `meta.next_after` as `after` until `has_more` is false. Filtered and pending products are listed; deleted ones are not. A product written or deleted during the walk may or may not appear. Use it to reconcile the index with your catalogue: list every id, then delete the ones you no longer publish.",
+                "operationId": "listStoredProductIds",
+                "parameters": [
+                    {
+                        "name": "index",
+                        "in": "path",
+                        "description": "UUID id of the search index",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "after",
+                        "in": "query",
+                        "description": "Cursor: the last `product_uid` of the previous page (its `meta.next_after`). Omit for the first page",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "maxLength": 255
+                        }
+                    },
+                    {
+                        "name": "limit",
+                        "in": "query",
+                        "description": "Ids per page (default 1000, max 5000)",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "default": 1000,
+                            "maximum": 5000,
+                            "minimum": 1
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "A page of product ids",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "properties": {
+                                                    "product_uid": {
+                                                        "type": "string",
+                                                        "example": "A1"
+                                                    },
+                                                    "revision": {
+                                                        "type": "integer",
+                                                        "example": 123
+                                                    }
+                                                },
+                                                "type": "object"
+                                            }
+                                        },
+                                        "meta": {
+                                            "properties": {
+                                                "limit": {
+                                                    "type": "integer",
+                                                    "example": 1000
+                                                },
+                                                "has_more": {
+                                                    "type": "boolean",
+                                                    "example": true
+                                                },
+                                                "next_after": {
+                                                    "description": "The `after` of the next page; null on the last page",
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ],
+                                                    "example": "A1"
+                                                }
+                                            },
+                                            "type": "object"
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated"
+                    },
+                    "403": {
+                        "description": "insufficient_scope: the key lacks products:read"
+                    },
+                    "404": {
+                        "description": "Search index not found, or outside the key's grant"
+                    },
+                    "409": {
+                        "description": "index_not_api_sourced: the index is feed-sourced"
+                    },
+                    "422": {
+                        "description": "Invalid `after` (over 255 characters, not UTF-8, or with a NUL byte) or `limit`"
+                    },
+                    "503": {
+                        "description": "The durable store could not be read"
                     }
                 },
                 "security": [
@@ -4205,6 +4428,10 @@
         {
             "name": "Search",
             "description": "Search"
+        },
+        {
+            "name": "Stored Products",
+            "description": "Read the durable store behind an API-sourced search index"
         }
     ]
 }

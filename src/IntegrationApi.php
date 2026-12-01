@@ -12,7 +12,9 @@ use Instafind\Sdk\Exception\InvalidSchemaException;
 use Instafind\Sdk\Http\ApiClient;
 use Instafind\Sdk\Http\Request;
 use Instafind\Sdk\Http\RetryPolicy;
+use Instafind\Sdk\Indexing\BulkListener;
 use Instafind\Sdk\Indexing\BulkLoader;
+use Instafind\Sdk\Indexing\BulkResult;
 use Instafind\Sdk\Integration\Analytics;
 use Instafind\Sdk\Integration\BulkWriteResult;
 use Instafind\Sdk\Integration\DefaultFiltersResult;
@@ -25,6 +27,8 @@ use Instafind\Sdk\Integration\RefreshMode;
 use Instafind\Sdk\Integration\SearchBehaviors;
 use Instafind\Sdk\Integration\SearchIndex;
 use Instafind\Sdk\Integration\StoredProduct;
+use Instafind\Sdk\Integration\StoredProductId;
+use Instafind\Sdk\Integration\StoredProductIdsPage;
 use Instafind\Sdk\Integration\StoredProductsPage;
 use Instafind\Sdk\Integration\Website;
 use Instafind\Sdk\Schema\FieldType;
@@ -54,6 +58,9 @@ final class IntegrationApi
 
     /** The most orders one call takes. */
     public const MAX_ORDERS = 100;
+
+    /** The most ids one page of {@see self::storedProductIds()} holds. */
+    public const MAX_ID_PAGE = 5000;
 
     private readonly ApiClient $api;
 
@@ -256,7 +263,8 @@ final class IntegrationApi
     // --------------------------------------------------------- stored products
 
     /**
-     * A page of what the index holds. Pages end at the 10,000th product.
+     * A page of what the index holds. Pages end at the 10,000th product: to
+     * list every product id, use {@see self::eachStoredProductId()}.
      *
      * @throws IndexNotFoundException
      * @throws InstafindException
@@ -268,6 +276,68 @@ final class IntegrationApi
         }
 
         return new StoredProductsPage($this->forIndex($indexId, 'GET', '/stored-products', null, null, ['page' => $page, 'per_page' => $perPage, 'search' => $search]));
+    }
+
+    /**
+     * One page of the product ids an API-sourced index holds, with their
+     * revisions, ordered by id in byte order. `$after` is the cursor: the
+     * {@see StoredProductIdsPage::nextAfter()} of the page before. Needs
+     * `products:read`; another kind of index answers 409
+     * `index_not_api_sourced`.
+     *
+     * @throws \InvalidArgumentException on a limit outside 1 to 5000 or an empty `$after` (pass null for the first page)
+     * @throws IndexNotFoundException
+     * @throws ApiException `unexpected_response` on an answer without `meta.has_more`, with `has_more` but no
+     *         `next_after`, or with an item without a `product_uid` or a whole-number `revision`
+     * @throws InstafindException
+     */
+    public function storedProductIds(string $indexId, ?string $after = null, int $limit = 1000): StoredProductIdsPage
+    {
+        if ($limit < 1 || $limit > self::MAX_ID_PAGE) {
+            throw new \InvalidArgumentException('A page holds 1 to ' . self::MAX_ID_PAGE . ' ids.');
+        }
+        if ($after === '') {
+            throw new \InvalidArgumentException('An empty cursor would read the first page again; pass null for the first page.');
+        }
+
+        $data = $this->forIndex($indexId, 'GET', '/stored-product-ids', null, null, ['after' => $after, 'limit' => $limit]);
+        $meta = $data['meta'] ?? null;
+        if (!is_array($data['data'] ?? null) || !is_array($meta) || !is_bool($meta['has_more'] ?? null)) {
+            // Without has_more, a page cut short would look like the last one.
+            throw self::unexpected('a page of product ids without data, meta or meta.has_more', $data);
+        }
+        if ($meta['has_more'] && (!is_string($meta['next_after'] ?? null) || $meta['next_after'] === '')) {
+            throw self::unexpected('more product ids to follow but no cursor for them', $data);
+        }
+        foreach ($data['data'] as $item) {
+            if (!is_array($item) || !is_string($item['product_uid'] ?? null) || $item['product_uid'] === '' || !self::isWholeNumber($item['revision'] ?? null)) {
+                // A dropped item would leave a product out of a reconcile.
+                throw self::unexpected('a product id item without a product_uid or an integer revision', $data);
+            }
+        }
+
+        return new StoredProductIdsPage($data);
+    }
+
+    /**
+     * Every product id the index holds, page by page as the loop asks for
+     * them, so memory stays constant however large the index is. Ids written
+     * or deleted during the walk may or may not show up: to reconcile, compare
+     * against what the shop publishes once the walk has finished.
+     *
+     * @return \Generator<int, StoredProductId, mixed, void>
+     *
+     * @throws \InvalidArgumentException on a page size outside 1 to 5000, before anything is sent
+     * @throws IndexNotFoundException while iterating
+     * @throws InstafindException while iterating
+     */
+    public function eachStoredProductId(string $indexId, int $pageSize = self::MAX_ID_PAGE): \Generator
+    {
+        if ($pageSize < 1 || $pageSize > self::MAX_ID_PAGE) {
+            throw new \InvalidArgumentException('A page holds 1 to ' . self::MAX_ID_PAGE . ' ids.');
+        }
+
+        return $this->walkStoredProductIds($indexId, $pageSize);
     }
 
     /**
@@ -423,6 +493,62 @@ final class IntegrationApi
     }
 
     /**
+     * Delete any number of products of an API-sourced index, in requests of
+     * up to 500 ids. An id the index never held counts as deleted. Ids are
+     * trimmed as Instafind trims them (spaces, tabs, line breaks and
+     * vertical tab at either end; nothing else, so a zero-width space stays
+     * part of the id) and repeated ones are sent once. An empty list sends
+     * nothing. Needs `products:delete`.
+     * Products are gone from search within seconds; `$refresh` applies to the
+     * last request only, so {@see RefreshMode::WaitFor} returns once all are.
+     * If that last request is refused and the listener carries on, nothing
+     * waited.
+     *
+     * The answer of each request is the one {@see self::upsertProducts()}
+     * gets, summed in a {@see BulkResult}: ids rejected inside a 200 are in
+     * {@see BulkResult::errors()}. Without a listener, the first refused
+     * request throws; with one, {@see BulkListener::batchFailed()} decides,
+     * as with the {@see BulkLoader}. Temporary answers (429, 503) and lost
+     * answers are repeated like every idempotent request. A 200 whose
+     * `results` are missing, or whose counts do not add up to the ids sent,
+     * is refused as {@see ApiException} `unexpected_response`, never counted
+     * as a clean request.
+     *
+     * @param array<int|string> $productIds integer ids are sent as strings
+     *
+     * @throws \InvalidArgumentException before anything is sent, on an id that
+     *         is neither a string nor an int, is empty after trimming, is not
+     *         valid UTF-8 or holds a NUL byte
+     * @throws IndexNotFoundException
+     * @throws InstafindException the first refused request, unless the listener carries on
+     */
+    public function deleteProducts(string $indexId, array $productIds, ?RefreshMode $refresh = null, ?BulkListener $listener = null): BulkResult
+    {
+        $ids = [];
+        foreach ($productIds as $raw) {
+            $ids[$id = self::productIdToDelete($raw)] = $id;
+        }
+
+        $result = BulkResult::empty();
+        $chunks = array_chunk(array_values($ids), self::MAX_BATCH);
+        $last = array_key_last($chunks);
+        foreach ($chunks as $i => $chunk) {
+            $query = ['refresh' => $i === $last ? $refresh?->value : null];
+            try {
+                $result = $result->withWrite(self::readDeleteAnswer($this->forIndex($indexId, 'POST', '/products/delete', ['product_ids' => $chunk], true, $query), count($chunk)), count($chunk));
+            } catch (InstafindException $e) {
+                if ($listener === null || !$listener->batchFailed(count($chunk), $e)) {
+                    throw $e;
+                }
+                $result = $result->withFailedBatch(count($chunk), $e);
+            }
+            $listener?->batchLoaded(count($chunk), $result);
+        }
+
+        return $result;
+    }
+
+    /**
      * Stream any number of products into an index in batches of up to 500.
      */
     public function bulkLoader(int $batchSize = self::MAX_BATCH, bool $waitForFinalBatch = true): BulkLoader
@@ -431,6 +557,93 @@ final class IntegrationApi
     }
 
     // --------------------------------------------------------------- plumbing
+
+    /**
+     * A bulk delete's answer, refused unless it accounts for every id: an
+     * unreadable 200 must not pass as "deleted nothing, no errors".
+     *
+     * @param array<string, mixed> $data
+     */
+    private static function readDeleteAnswer(array $data, int $sent): BulkWriteResult
+    {
+        $write = new BulkWriteResult($data);
+        // The backend's WriteResult::total(): one status per id. A delete
+        // never reports `filtered`, but it is part of the total.
+        $total = $write->successful() + $write->filtered() + $write->pending() + $write->failed();
+        if (!is_array($data['results'] ?? null) || count($write->results()) !== $sent || $total !== $sent || count($write->errors()) !== $write->failed()) {
+            throw self::unexpected("an answer to a delete of $sent ids that does not account for them", $data);
+        }
+
+        return $write;
+    }
+
+    /**
+     * An integer, or a float without a fraction: a revision above
+     * PHP_INT_MAX decodes as a float on 32-bit PHP.
+     */
+    private static function isWholeNumber(mixed $value): bool
+    {
+        return is_int($value) || (is_float($value) && is_finite($value) && floor($value) === $value);
+    }
+
+    /**
+     * A 2xx answer the SDK cannot rely on.
+     *
+     * @param array<array-key, mixed> $data
+     */
+    private static function unexpected(string $what, array $data): ApiException
+    {
+        return new ApiException("Instafind sent $what.", 200, ApiException::UNEXPECTED_RESPONSE, null, (string) json_encode($data));
+    }
+
+    /**
+     * An id as Instafind keys it: PHP's default trim(), as the backend's
+     * CanonicalProductId does, so ids that differ only there are one.
+     */
+    private static function productIdToDelete(mixed $raw): string
+    {
+        if (!is_string($raw) && !is_int($raw)) {
+            throw new \InvalidArgumentException('A product id is a string or an int, not ' . get_debug_type($raw) . '.');
+        }
+        $raw = (string) $raw;
+        if (str_contains($raw, "\0")) {
+            throw new \InvalidArgumentException('A product id cannot hold a NUL byte.');
+        }
+        if (preg_match('//u', $raw) !== 1) {
+            throw new \InvalidArgumentException('A product id must be valid UTF-8.');
+        }
+        $id = trim($raw);
+        if ($id === '') {
+            throw new \InvalidArgumentException('A product id cannot be empty.');
+        }
+
+        return $id;
+    }
+
+    /**
+     * @return \Generator<int, StoredProductId, mixed, void>
+     */
+    private function walkStoredProductIds(string $indexId, int $pageSize): \Generator
+    {
+        $after = null;
+        do {
+            $page = $this->storedProductIds($indexId, $after, $pageSize);
+            foreach ($page->ids() as $id) {
+                yield $id;
+            }
+            if (!$page->hasMore()) {
+                return;
+            }
+            // storedProductIds() refused a has_more page without a cursor.
+            $next = (string) $page->nextAfter();
+            if ($after !== null && strcmp($next, $after) <= 0) {
+                // Ids come in byte order, so the cursor only moves forward; one
+                // that stays or goes back (A, B, A) would walk forever.
+                throw self::unexpected('a cursor that does not move forward', $page->raw());
+            }
+            $after = $next;
+        } while (true);
+    }
 
     /**
      * @return array<string, mixed>

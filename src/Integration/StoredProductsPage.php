@@ -8,8 +8,9 @@ use Instafind\Sdk\Support\Data;
 
 /**
  * One page of the products an index holds. Pages end at the 10,000th product
- * (`422 page_too_deep` beyond), so this cannot list a large catalogue: the
- * shop's own data is the source of truth.
+ * (`422 page_too_deep` beyond), so this cannot list a large catalogue; every
+ * product id of an API-sourced index is in
+ * {@see \Instafind\Sdk\IntegrationApi::eachStoredProductId()}.
  */
 final class StoredProductsPage
 {

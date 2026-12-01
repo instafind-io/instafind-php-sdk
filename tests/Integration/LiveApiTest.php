@@ -161,6 +161,7 @@ final class LiveApiTest extends TestCase
         self::assertNull($this->api()->storedProduct(self::$indexId, 'sdk-ci-does-not-exist'));
         self::assertGreaterThanOrEqual(3, $this->api()->countProducts(self::$indexId));
         self::assertGreaterThanOrEqual(1, $this->api()->storedProducts(self::$indexId, 1, 10, 'SDK CI')->total());
+        self::assertSame(self::PRODUCT_IDS, $this->ciIdsHeld(), 'the walk over every stored id, two per page');
     }
 
     #[Depends('testProductsAreWrittenAndReadBack')]
@@ -241,11 +242,35 @@ final class LiveApiTest extends TestCase
     #[Depends('testPublicSearchFindsThem')]
     public function testTheProductsAreDeleted(): void
     {
-        foreach (self::PRODUCT_IDS as $id) {
-            $this->api()->deleteProduct(self::$indexId, $id);
-        }
+        [$first, $rest] = [self::PRODUCT_IDS[0], array_slice(self::PRODUCT_IDS, 1)];
+        $this->api()->deleteProduct(self::$indexId, $first);
+        self::$written = $rest;
+        $result = $this->api()->deleteProducts(self::$indexId, [...$rest, 'sdk-ci-never-written'], RefreshMode::WaitFor);
+        self::assertTrue($result->isClean(), 'Rejected: ' . json_encode(array_map(static fn($e): ?string => $e->reason(), $result->errors())));
+        self::assertSame(count($rest) + 1, $result->successful() + $result->pending(), 'an id never held is a success');
+        self::assertNull($this->api()->storedProduct(self::$indexId, $first));
+        self::assertSame([], $this->ciIdsHeld());
+        // Only now: a failed assertion leaves them to tearDownAfterClass.
         self::$written = [];
-        self::assertNull($this->api()->storedProduct(self::$indexId, 'sdk-ci-1'));
+    }
+
+    /**
+     * The CI products the index holds, from a walk over every stored id.
+     *
+     * @return list<string>
+     */
+    private function ciIdsHeld(): array
+    {
+        $ids = [];
+        foreach ($this->api()->eachStoredProductId(self::$indexId, 2) as $id) {
+            if (in_array($id->productId(), self::PRODUCT_IDS, true)) {
+                self::assertGreaterThan(0, $id->revision());
+                $ids[] = $id->productId();
+            }
+        }
+        sort($ids);
+
+        return $ids;
     }
 
     #[Depends('testTheIndexIsReused')]

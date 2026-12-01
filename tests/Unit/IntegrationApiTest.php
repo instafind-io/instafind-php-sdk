@@ -8,15 +8,21 @@ use Instafind\Sdk\Auth\StaticKey;
 use Instafind\Sdk\ClientOptions;
 use Instafind\Sdk\Exception\ApiException;
 use Instafind\Sdk\Exception\IndexNotFoundException;
+use Instafind\Sdk\Exception\InstafindException;
 use Instafind\Sdk\Exception\InvalidSchemaException;
 use Instafind\Sdk\Exception\TransportException;
+use Instafind\Sdk\Http\Request;
 use Instafind\Sdk\Http\Response;
+use Instafind\Sdk\Indexing\BulkListener;
+use Instafind\Sdk\Indexing\BulkResult;
 use Instafind\Sdk\Integration\RefreshMode;
+use Instafind\Sdk\Integration\StoredProductId;
 use Instafind\Sdk\IntegrationApi;
 use Instafind\Sdk\Schema\FieldType;
 use Instafind\Sdk\Schema\IndexSchema;
 use Instafind\Sdk\Testing\MockTransport;
 use Instafind\Sdk\Tests\Fixtures\RecordingSleeper;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class IntegrationApiTest extends TestCase
@@ -248,6 +254,515 @@ final class IntegrationApiTest extends TestCase
 
         self::assertSame(1234, $this->api->countProducts(self::INDEX));
         self::assertStringEndsWith('?page=1&per_page=1', $this->transport->lastRequest()->url());
+    }
+
+    public function testStoredProductIds(): void
+    {
+        $this->transport->queueJson(200, ['data' => [['product_uid' => 'A1', 'revision' => 123], ['product_uid' => 'B2', 'revision' => 7]], 'meta' => ['limit' => 2, 'has_more' => true, 'next_after' => 'B2']]);
+
+        $page = $this->api->storedProductIds(self::INDEX, 'a/b', 2);
+
+        self::assertSame(self::BASE . '/search-indices/' . self::INDEX . '/stored-product-ids?after=a%2Fb&limit=2', $this->transport->lastRequest()->url());
+        self::assertSame('GET', $this->transport->lastRequest()->method());
+        self::assertSame(['A1', 'B2'], array_map(static fn(StoredProductId $id): string => $id->productId(), $page->ids()));
+        self::assertSame(123, $page->ids()[0]->revision());
+        self::assertSame(2, $page->limit());
+        self::assertTrue($page->hasMore());
+        self::assertSame('B2', $page->nextAfter());
+        self::assertSame(['product_uid' => 'A1', 'revision' => 123], $page->ids()[0]->raw());
+
+        $this->transport->queueJson(200, ['data' => [], 'meta' => ['limit' => 1000, 'has_more' => false, 'next_after' => null]]);
+        $last = $this->api->storedProductIds(self::INDEX);
+        self::assertSame(self::BASE . '/search-indices/' . self::INDEX . '/stored-product-ids?limit=1000', $this->transport->lastRequest()->url());
+        self::assertSame([], $last->ids());
+        self::assertFalse($last->hasMore());
+        self::assertNull($last->nextAfter());
+    }
+
+    public function testStoredProductIdsLimits(): void
+    {
+        foreach ([0, 5001] as $limit) {
+            try {
+                $this->api->storedProductIds(self::INDEX, null, $limit);
+                self::fail("A limit of $limit was sent.");
+            } catch (\InvalidArgumentException) {
+            }
+        }
+        try {
+            $this->api->eachStoredProductId(self::INDEX, 5001);
+            self::fail('A page size of 5001 was accepted.');
+        } catch (\InvalidArgumentException) {
+        }
+        self::assertSame([], $this->transport->requests());
+    }
+
+    public function testEachStoredProductIdWalksEveryPage(): void
+    {
+        $this->transport->queueJson(200, ['data' => [['product_uid' => 'A1', 'revision' => 1], ['product_uid' => 'A2', 'revision' => 2]], 'meta' => ['limit' => 2, 'has_more' => true, 'next_after' => 'A2']]);
+        $this->transport->queueJson(200, ['data' => [['product_uid' => 'B1', 'revision' => 3], ['product_uid' => 'B2', 'revision' => 4]], 'meta' => ['limit' => 2, 'has_more' => true, 'next_after' => 'B2']]);
+        $this->transport->queueJson(200, ['data' => [['product_uid' => 'C1', 'revision' => 5]], 'meta' => ['limit' => 2, 'has_more' => false, 'next_after' => null]]);
+
+        $walk = $this->api->eachStoredProductId(self::INDEX, 2);
+        self::assertSame([], $this->transport->requests(), 'nothing is sent before the loop asks');
+
+        $ids = [];
+        foreach ($walk as $id) {
+            $ids[] = $id->productId();
+        }
+
+        self::assertSame(['A1', 'A2', 'B1', 'B2', 'C1'], $ids);
+        $urls = array_map(static fn(Request $r): string => $r->url(), $this->transport->requests());
+        $base = self::BASE . '/search-indices/' . self::INDEX . '/stored-product-ids?';
+        self::assertSame([$base . 'limit=2', $base . 'after=A2&limit=2', $base . 'after=B2&limit=2'], $urls);
+    }
+
+    public function testEachStoredProductIdOfAnEmptyIndex(): void
+    {
+        $this->transport->queueJson(200, ['data' => [], 'meta' => ['limit' => 5000, 'has_more' => false, 'next_after' => null]]);
+
+        self::assertSame([], iterator_to_array($this->api->eachStoredProductId(self::INDEX), false));
+        self::assertCount(1, $this->transport->requests());
+        self::assertStringEndsWith('/stored-product-ids?limit=5000', $this->transport->lastRequest()->url());
+    }
+
+    /**
+     * @return iterable<string, array{mixed}>
+     */
+    public static function missingCursors(): iterable
+    {
+        yield 'null' => [null];
+        yield 'empty' => [''];
+        yield 'not a string' => [7];
+        yield 'absent' => ['absent'];
+    }
+
+    /**
+     * A broken page is the server's fault: unexpected_response, never the
+     * \InvalidArgumentException of a caller's empty cursor.
+     */
+    #[DataProvider('missingCursors')]
+    public function testHasMoreWithoutACursorIsAnUnexpectedResponse(mixed $nextAfter): void
+    {
+        $meta = ['limit' => 1, 'has_more' => true, 'next_after' => $nextAfter];
+        if ($nextAfter === 'absent') {
+            unset($meta['next_after']);
+        }
+        $page = ['data' => [['product_uid' => 'A1', 'revision' => 1]], 'meta' => $meta];
+
+        foreach ([
+            fn() => $this->api->storedProductIds(self::INDEX, null, 1),
+            fn() => iterator_to_array($this->api->eachStoredProductId(self::INDEX, 1), false),
+        ] as $call) {
+            $this->transport->queueJson(200, $page);
+            try {
+                $call();
+                self::fail('The page was accepted.');
+            } catch (ApiException $e) {
+                self::assertSame(ApiException::UNEXPECTED_RESPONSE, $e->errorCode());
+            }
+        }
+        self::assertCount(2, $this->transport->requests(), 'the walk stops at the broken page');
+    }
+
+    public function testTheLastPageNeedsNoCursor(): void
+    {
+        $this->transport->queueJson(200, ['data' => [['product_uid' => 'A1', 'revision' => 1]], 'meta' => ['limit' => 1, 'has_more' => false, 'next_after' => 'A1']]);
+
+        $walk = iterator_to_array($this->api->eachStoredProductId(self::INDEX, 1), false);
+        self::assertCount(1, $walk);
+        self::assertCount(1, $this->transport->requests());
+
+        $this->transport->queueJson(200, ['data' => [], 'meta' => ['limit' => 1, 'has_more' => false, 'next_after' => 'A1']]);
+        self::assertNull($this->api->storedProductIds(self::INDEX)->nextAfter(), 'no cursor on the last page');
+    }
+
+    /**
+     * @return iterable<string, array{list<string>}>
+     */
+    public static function cursorsThatDoNotMoveForward(): iterable
+    {
+        yield 'the same twice' => [['A1', 'A1']];
+        yield 'a cycle' => [['A1', 'B2', 'A1']];
+        yield 'backwards in byte order' => [['b', 'B']];
+    }
+
+    /**
+     * @param list<string> $cursors
+     */
+    #[DataProvider('cursorsThatDoNotMoveForward')]
+    public function testEachStoredProductIdStopsOnACursorThatDoesNotMoveForward(array $cursors): void
+    {
+        foreach ($cursors as $cursor) {
+            $this->transport->queueJson(200, ['data' => [['product_uid' => $cursor, 'revision' => 1]], 'meta' => ['limit' => 1, 'has_more' => true, 'next_after' => $cursor]]);
+        }
+
+        try {
+            iterator_to_array($this->api->eachStoredProductId(self::INDEX, 1), false);
+            self::fail('The walk did not stop.');
+        } catch (ApiException $e) {
+            self::assertSame(ApiException::UNEXPECTED_RESPONSE, $e->errorCode());
+            self::assertStringContainsString('does not move forward', $e->getMessage());
+        }
+        self::assertCount(count($cursors), $this->transport->requests(), 'it stops at the first page that goes back');
+    }
+
+    public function testAWholeNumberFloatRevisionIsAccepted(): void
+    {
+        // An integer above PHP_INT_MAX decodes as a float on 32-bit PHP.
+        $this->transport->queue(new Response(200, ['content-type' => 'application/json'], '{"data":[{"product_uid":"A1","revision":3.0},{"product_uid":"B2","revision":1e30}],"meta":{"limit":2,"has_more":false,"next_after":null}}'));
+
+        $ids = $this->api->storedProductIds(self::INDEX)->ids();
+        self::assertSame(3, $ids[0]->revision());
+        self::assertSame(PHP_INT_MAX, $ids[1]->revision());
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>}>
+     */
+    public static function pagesWithoutHasMore(): iterable
+    {
+        yield 'no meta' => [['data' => [['product_uid' => 'A1', 'revision' => 1]]]];
+        yield 'no has_more' => [['data' => [['product_uid' => 'A1', 'revision' => 1]], 'meta' => ['limit' => 1000, 'next_after' => null]]];
+        yield 'has_more not a boolean' => [['data' => [], 'meta' => ['has_more' => 'false']]];
+        yield 'no data' => [['meta' => ['has_more' => false, 'next_after' => null]]];
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    #[DataProvider('pagesWithoutHasMore')]
+    public function testAPageWithoutHasMoreIsNotTakenAsTheLast(array $body): void
+    {
+        $this->transport->queueJson(200, $body);
+        try {
+            iterator_to_array($this->api->eachStoredProductId(self::INDEX), false);
+            self::fail('The walk ended silently.');
+        } catch (ApiException $e) {
+            self::assertSame(ApiException::UNEXPECTED_RESPONSE, $e->errorCode());
+        }
+
+        $this->transport->queueJson(200, $body);
+        $this->expectException(ApiException::class);
+        $this->api->storedProductIds(self::INDEX);
+    }
+
+    /**
+     * @return iterable<string, array{mixed}>
+     */
+    public static function unusableIdItems(): iterable
+    {
+        yield 'not an object' => ['A1'];
+        yield 'no product_uid' => [['revision' => 1]];
+        yield 'empty product_uid' => [['product_uid' => '', 'revision' => 1]];
+        yield 'numeric product_uid' => [['product_uid' => 7, 'revision' => 1]];
+        yield 'no revision' => [['product_uid' => 'B2']];
+        yield 'string revision' => [['product_uid' => 'B2', 'revision' => '3']];
+        yield 'float revision' => [['product_uid' => 'B2', 'revision' => 3.5]];
+        yield 'null revision' => [['product_uid' => 'B2', 'revision' => null]];
+    }
+
+    #[DataProvider('unusableIdItems')]
+    public function testAnIdItemWithoutAProductUidOrRevisionIsRefused(mixed $item): void
+    {
+        $this->transport->queueJson(200, ['data' => [['product_uid' => 'A1', 'revision' => 1], $item], 'meta' => ['limit' => 1000, 'has_more' => false, 'next_after' => null]]);
+
+        try {
+            $this->api->storedProductIds(self::INDEX);
+            self::fail('The item was accepted.');
+        } catch (ApiException $e) {
+            self::assertSame(ApiException::UNEXPECTED_RESPONSE, $e->errorCode());
+        }
+    }
+
+    public function testAnEmptyCursorIsRefused(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        try {
+            $this->api->storedProductIds(self::INDEX, '');
+        } finally {
+            self::assertSame([], $this->transport->requests());
+        }
+    }
+
+    public function testStoredProductIdsErrors(): void
+    {
+        $this->transport->queueJson(409, ['error' => 'index_not_api_sourced', 'message' => 'This index is not API-sourced.']);
+        try {
+            iterator_to_array($this->api->eachStoredProductId(self::INDEX), false);
+            self::fail('A 409 was not thrown.');
+        } catch (ApiException $e) {
+            self::assertSame('index_not_api_sourced', $e->errorCode());
+            self::assertSame(409, $e->status());
+        }
+
+        $this->transport->queueJson(404, ['error' => 'not_found']);
+        $this->expectException(IndexNotFoundException::class);
+        $this->api->storedProductIds(self::INDEX);
+    }
+
+    public function testStoredProductIdsAreRepeatedOn503(): void
+    {
+        $this->transport->queueJson(503, ['error' => 'service_unavailable'], ['retry-after' => '1']);
+        $this->transport->queueJson(200, ['data' => [['product_uid' => 'A1', 'revision' => 1]], 'meta' => ['limit' => 1000, 'has_more' => false, 'next_after' => null]]);
+
+        self::assertCount(1, $this->api->storedProductIds(self::INDEX)->ids());
+        self::assertCount(2, $this->transport->requests());
+    }
+
+    public function testDeleteProducts(): void
+    {
+        $this->transport->queueJson(200, ['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => [['id' => 'A1', 'status' => 'ok'], ['id' => '7', 'status' => 'ok']], 'meta' => ['duration_ms' => 3, 'refresh_policy' => 'none']]);
+
+        $result = $this->api->deleteProducts(self::INDEX, ['A1', 7, 'A1']);
+
+        self::assertSame('POST', $this->transport->lastRequest()->method());
+        self::assertSame(self::BASE . '/search-indices/' . self::INDEX . '/products/delete', $this->transport->lastRequest()->url());
+        self::assertSame('{"product_ids":["A1","7"]}', $this->transport->lastRequest()->body());
+        self::assertSame(2, $result->successful());
+        self::assertSame(2, $result->sent());
+        self::assertSame(1, $result->batches());
+        self::assertTrue($result->isClean());
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>}>
+     */
+    public static function unreadableDeleteAnswers(): iterable
+    {
+        yield 'empty object' => [[]];
+        yield 'no results' => [['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0]];
+        yield 'counts short of the ids' => [['successful' => 1, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => [['id' => 'A1', 'status' => 'ok']]]];
+        yield 'counts over the ids' => [['successful' => 2, 'filtered' => 0, 'pending' => 1, 'failed' => 0, 'results' => [['id' => 'A1', 'status' => 'ok'], ['id' => 'B2', 'status' => 'ok']]]];
+        yield 'counts right, results empty' => [['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => []]];
+        yield 'counts right, results short' => [['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => [['id' => 'A1', 'status' => 'ok']]]];
+        yield 'non-object results' => [['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => ['A1', 'B2']]];
+        yield 'failed without its errors' => [['successful' => 1, 'filtered' => 0, 'pending' => 0, 'failed' => 1, 'results' => [['id' => 'A1', 'status' => 'ok'], ['id' => 'B2', 'status' => 'ok']]]];
+        yield 'errors without failed' => [['successful' => 2, 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => [['id' => 'A1', 'status' => 'ok'], ['id' => 'B2', 'status' => 'error', 'reason' => 'invalid_id']]]];
+        yield 'filtered on top of the ids' => [['successful' => 2, 'filtered' => 1, 'pending' => 0, 'failed' => 0, 'results' => [['id' => 'A1', 'status' => 'ok'], ['id' => 'B2', 'status' => 'ok']]]];
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    #[DataProvider('unreadableDeleteAnswers')]
+    public function testAnUnreadableDeleteAnswerIsNotACleanRun(array $body): void
+    {
+        $this->transport->queueJson(200, $body);
+        try {
+            $this->api->deleteProducts(self::INDEX, ['A1', 'B2']);
+            self::fail('The answer passed as clean.');
+        } catch (ApiException $e) {
+            self::assertSame(ApiException::UNEXPECTED_RESPONSE, $e->errorCode());
+        }
+
+        // With a listener that carries on, it counts as a refused batch.
+        $this->transport->queueJson(200, $body);
+        $listener = new class implements BulkListener {
+            public function batchLoaded(int $documents, BulkResult $running): void {}
+
+            public function batchFailed(int $documents, InstafindException $failure): bool
+            {
+                return true;
+            }
+        };
+        $result = $this->api->deleteProducts(self::INDEX, ['A1', 'B2'], listener: $listener);
+        self::assertFalse($result->isClean());
+        self::assertSame(2, $result->failed());
+    }
+
+    /**
+     * A bulk delete's 200 as the backend builds it: one result per id.
+     *
+     * @param list<string>          $ok
+     * @param array<string, string> $errors id => reason
+     * @param array<string, string> $pending id => reason
+     *
+     * @return array<string, mixed>
+     */
+    private static function deleteAnswer(array $ok, array $errors = [], array $pending = []): array
+    {
+        $results = [];
+        foreach ($errors as $id => $reason) {
+            $results[] = ['id' => (string) $id, 'status' => 'error', 'reason' => $reason];
+        }
+        foreach ($ok as $id) {
+            $results[] = ['id' => $id, 'status' => 'ok'];
+        }
+        foreach ($pending as $id => $reason) {
+            $results[] = ['id' => (string) $id, 'status' => 'pending', 'reason' => $reason];
+        }
+
+        return ['successful' => count($ok), 'filtered' => 0, 'pending' => count($pending), 'failed' => count($errors), 'results' => $results, 'meta' => ['duration_ms' => 1, 'refresh_policy' => 'none']];
+    }
+
+    public function testADeleteAnswerWithPendingAndRejectedIdsAddsUp(): void
+    {
+        $this->transport->queueJson(200, self::deleteAnswer(['A1'], ['B2' => 'invalid_id'], ['C3' => 'search unreachable']));
+
+        $result = $this->api->deleteProducts(self::INDEX, ['A1', 'B2', 'C3']);
+
+        self::assertSame([1, 1, 1], [$result->successful(), $result->pending(), $result->failed()]);
+        self::assertSame('invalid_id', $result->errors()[0]->reason());
+    }
+
+    public function testDeletingNoProductsSendsNothing(): void
+    {
+        $result = $this->api->deleteProducts(self::INDEX, []);
+
+        self::assertSame([], $this->transport->requests());
+        self::assertSame(0, $result->batches());
+        self::assertTrue($result->isClean());
+    }
+
+    /**
+     * @return iterable<string, array{mixed}>
+     */
+    public static function unusableIds(): iterable
+    {
+        yield 'empty' => [''];
+        yield 'whitespace only' => [" \t\n\r\x0B "];
+        yield 'true' => [true];
+        yield 'float' => [1.0];
+        yield 'null' => [null];
+        yield 'array' => [['A1']];
+        yield 'NUL byte' => ["A\0B"];
+        yield 'invalid UTF-8' => ["A\xC3"];
+    }
+
+    #[DataProvider('unusableIds')]
+    public function testDeleteProductsRefusesAnUnusableIdBeforeSendingAnything(mixed $id): void
+    {
+        // 600 good ids first: the bad one sits in the second chunk, yet the
+        // first chunk is not sent either.
+        $ids = [...array_map(static fn(int $i): string => 'p' . $i, range(1, 600)), $id];
+        try {
+            /** @phpstan-ignore argument.type */
+            $this->api->deleteProducts(self::INDEX, $ids);
+            self::fail('The id was accepted.');
+        } catch (\InvalidArgumentException) {
+        }
+        self::assertSame([], $this->transport->requests());
+    }
+
+    public function testDeleteProductsTrimsLikeInstafindBeforeDeduplicating(): void
+    {
+        $this->transport->queueJson(200, self::deleteAnswer(['A1', "B2\u{200B}", 'B2']));
+
+        $this->api->deleteProducts(self::INDEX, ['A1', "A1\n", " A1\t", "\x0BA1\r", "B2\u{200B}", 'B2']);
+
+        // A zero-width space is not trimmed: "B2\u{200B}" is another product.
+        self::assertSame(['product_ids' => ['A1', "B2\u{200B}", 'B2']], json_decode((string) $this->transport->lastRequest()->body(), true));
+    }
+
+    /**
+     * @return list<int>
+     */
+    private function deleteAndCountChunks(int $count): array
+    {
+        $transport = new MockTransport(static function (Request $request): Response {
+            /** @var array{product_ids: list<string>} $body */
+            $body = json_decode((string) $request->body(), true);
+            $results = array_map(static fn(string $id): array => ['id' => $id, 'status' => 'ok'], $body['product_ids']);
+
+            return new Response(200, [], (string) json_encode(['successful' => count($results), 'filtered' => 0, 'pending' => 0, 'failed' => 0, 'results' => $results]));
+        });
+        $api = new IntegrationApi('https://platform.example', new StaticKey('ifk_x'), new ClientOptions(transport: $transport, sleeper: new RecordingSleeper()));
+
+        $result = $api->deleteProducts(self::INDEX, array_map(static fn(int $i): string => 'p' . $i, range(1, $count)));
+        self::assertSame($count, $result->successful());
+        self::assertSame($count, $result->sent());
+
+        return array_map(static function (Request $r): int {
+            /** @var array{product_ids: list<string>} $body */
+            $body = json_decode((string) $r->body(), true);
+
+            return count($body['product_ids']);
+        }, $transport->requests());
+    }
+
+    public function testDeleteProductsInChunksOf500(): void
+    {
+        self::assertSame([500], $this->deleteAndCountChunks(500));
+        self::assertSame([500, 1], $this->deleteAndCountChunks(501));
+        self::assertSame([500, 500, 200], $this->deleteAndCountChunks(1200));
+    }
+
+    public function testDeleteProductsSumsTheChunksAndTheirRejections(): void
+    {
+        $this->transport->queueJson(200, self::deleteAnswer(array_map(static fn(int $i): string => 'p' . $i, range(2, 500)), ['p1' => 'locked']));
+        $this->transport->queueJson(200, self::deleteAnswer(['p501']));
+
+        $result = $this->api->deleteProducts(self::INDEX, array_map(static fn(int $i): string => 'p' . $i, range(1, 501)), RefreshMode::WaitFor);
+
+        self::assertSame(500, $result->successful());
+        self::assertSame(1, $result->failed());
+        self::assertSame(2, $result->batches());
+        $urls = array_map(static fn(Request $r): string => $r->url(), $this->transport->requests());
+        $url = self::BASE . '/search-indices/' . self::INDEX . '/products/delete';
+        self::assertSame([$url, $url . '?refresh=wait_for'], $urls, 'only the last request waits');
+        self::assertSame('locked', $result->errors()[0]->reason());
+        self::assertFalse($result->isClean());
+    }
+
+    public function testDeleteProductsRepeatsTemporaryAndLostAnswers(): void
+    {
+        $this->transport->queueJson(429, ['error' => 'rate_limited'], ['retry-after' => '1']);
+        $this->transport->queueFailure();
+        $this->transport->queueJson(200, self::deleteAnswer(['A1']));
+
+        self::assertSame(1, $this->api->deleteProducts(self::INDEX, ['A1'])->successful());
+        self::assertCount(3, $this->transport->requests());
+    }
+
+    public function testDeleteProductsThrowsTheFirstRefusalWithoutAListener(): void
+    {
+        $this->transport->queueJson(409, ['error' => 'index_not_api_sourced']);
+
+        try {
+            $this->api->deleteProducts(self::INDEX, array_map(static fn(int $i): string => 'p' . $i, range(1, 501)));
+            self::fail('The refusal was not thrown.');
+        } catch (ApiException $e) {
+            self::assertSame('index_not_api_sourced', $e->errorCode());
+        }
+        self::assertCount(1, $this->transport->requests(), 'nothing is sent after the refusal');
+
+        $this->transport->queueJson(404, ['error' => 'not_found']);
+        $this->expectException(IndexNotFoundException::class);
+        $this->api->deleteProducts(self::INDEX, ['A1']);
+    }
+
+    public function testDeleteProductsCarriesOnWhenTheListenerSaysSo(): void
+    {
+        $this->transport->queueJson(422, ['error' => 'validation_failed']);
+        $this->transport->queueJson(200, self::deleteAnswer(['p501']));
+        $listener = new class implements BulkListener {
+            /** @var list<int> */
+            public array $loaded = [];
+
+            /** @var list<int> */
+            public array $failed = [];
+
+            public function batchLoaded(int $documents, BulkResult $running): void
+            {
+                $this->loaded[] = $documents;
+            }
+
+            public function batchFailed(int $documents, InstafindException $failure): bool
+            {
+                $this->failed[] = $documents;
+
+                return true;
+            }
+        };
+
+        $result = $this->api->deleteProducts(self::INDEX, array_map(static fn(int $i): string => 'p' . $i, range(1, 501)), listener: $listener);
+
+        self::assertSame([500], $listener->failed);
+        self::assertSame([500, 1], $listener->loaded);
+        self::assertSame(1, $result->successful());
+        self::assertSame(500, $result->failed());
+        self::assertCount(1, $result->failures());
+        self::assertSame(501, $result->sent());
     }
 
     public function testReports(): void

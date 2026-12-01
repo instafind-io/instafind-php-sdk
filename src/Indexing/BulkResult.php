@@ -9,9 +9,12 @@ use Instafind\Sdk\Integration\BulkWriteResult;
 use Instafind\Sdk\Integration\ProductWriteResult;
 
 /**
- * The tally of a bulk load. `failed` counts products, not requests: a batch
- * refused outright counts every product in it, so the number means the same
- * whether the refusal came as an error status or inside a 200.
+ * The tally of a bulk load ({@see BulkLoader::load()}) or a bulk delete
+ * ({@see \Instafind\Sdk\IntegrationApi::deleteProducts()}): for a delete,
+ * "products" are ids and a batch is one request of up to 500. `failed`
+ * counts products, not requests: a batch refused outright counts every
+ * product in it, so the number means the same whether the refusal came as
+ * an error status or inside a 200.
  */
 final class BulkResult
 {
@@ -84,7 +87,7 @@ final class BulkResult
         return $this->failed;
     }
 
-    /** Products handed to the loader (empty documents left out). */
+    /** Products handed to the loader (empty documents left out), or distinct ids sent to delete. */
     public function sent(): int
     {
         return $this->sent;
