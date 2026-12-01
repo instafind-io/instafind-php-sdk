@@ -713,8 +713,16 @@
                                     "product_ids": {
                                         "type": "array",
                                         "items": {
-                                            "type": "string",
-                                            "minLength": 1
+                                            "oneOf": [
+                                                {
+                                                    "type": "string",
+                                                    "minLength": 1
+                                                },
+                                                {
+                                                    "description": "Taken as its decimal string",
+                                                    "type": "integer"
+                                                }
+                                            ]
                                         },
                                         "example": [
                                             "A1",
@@ -750,7 +758,7 @@
                         "description": "index_not_api_sourced (a feed index: delete one product at a time), or index_not_ready, index_locked or write_conflict — retryable, see Retry-After"
                     },
                     "422": {
-                        "description": "Validation (1 to 500 non-empty strings), or duplicate_product_ids — the same id appears more than once; nothing was deleted"
+                        "description": "Validation (1 to 500 ids, each a non-empty string or an integer), or duplicate_product_ids — the same id appears more than once; nothing was deleted"
                     },
                     "429": {
                         "description": "Rate limited"
@@ -1024,7 +1032,7 @@
                         "description": "index_not_api_sourced: the index is feed-sourced"
                     },
                     "422": {
-                        "description": "Invalid `after` or `limit`"
+                        "description": "Invalid `after` (over 255 characters, not UTF-8, or with a NUL byte) or `limit`"
                     },
                     "503": {
                         "description": "The durable store could not be read"
