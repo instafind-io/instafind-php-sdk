@@ -142,6 +142,24 @@ final class OpenApiContractTest extends TestCase
     }
 
     /**
+     * StoredProductIdsPage and StoredProductId read an inline schema.
+     */
+    public function testTheStoredProductIdsResponseHasWhatThePageReads(): void
+    {
+        $schema = self::dig(self::$document, 'paths', '/api/integration/v1/search-indices/{index}/stored-product-ids', 'get', 'responses', '200', 'content', 'application/json', 'schema', 'properties');
+        self::assertIsArray($schema);
+        $item = self::dig($schema, 'data', 'items', 'properties');
+        self::assertIsArray($item);
+        self::assertSame('string', self::dig($item, 'product_uid', 'type'));
+        self::assertSame('integer', self::dig($item, 'revision', 'type'));
+        $meta = self::dig($schema, 'meta', 'properties');
+        self::assertIsArray($meta);
+        self::assertSame('integer', self::dig($meta, 'limit', 'type'));
+        self::assertSame('boolean', self::dig($meta, 'has_more', 'type'));
+        self::assertSame(['string', 'null'], self::dig($meta, 'next_after', 'type'));
+    }
+
+    /**
      * Hit::id() reads `_id` from the hits of search (campaign and product
      * suggestions answer the same), of image search and from related products.
      */
@@ -211,6 +229,7 @@ final class OpenApiContractTest extends TestCase
         $integration->setUpDefaultTemplate($index, 'x');
         $integration->storedProducts($index, 1, 10, 'x');
         $integration->storedProduct($index, '1');
+        $integration->storedProductIds($index, 'A1', 10);
         $integration->analytics($index, 7);
         $integration->summary($index);
         $integration->sendOrders($website, [['reference' => '1']]);
@@ -218,6 +237,7 @@ final class OpenApiContractTest extends TestCase
         $integration->upsertProducts($index, [['id' => '1']], RefreshMode::WaitFor);
         $integration->upsertProduct($index, '1', ['id' => '1'], RefreshMode::Immediate);
         $integration->deleteProduct($index, '1');
+        $integration->deleteProducts($index, ['1'], RefreshMode::WaitFor);
 
         return $transport->requests();
     }
