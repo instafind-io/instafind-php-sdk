@@ -275,6 +275,32 @@ final class DevelopmentIndexesTest extends TestCase
         self::assertArrayHasKey('copied', $result->raw());
     }
 
+    public function testARefreshWaitsOutAnotherRefreshOfTheIndex(): void
+    {
+        $this->transport
+            ->queueJson(409, ['error' => 'index_locked', 'message' => 'Another refresh is running.'], ['retry-after' => '5'])
+            ->queueJson(200, ['data' => self::devIndex(), 'copied' => [], 'fields_added' => [], 'reindex_recommended' => false]);
+
+        $this->api->refreshDevelopmentIndex(self::INDEX);
+
+        self::assertCount(2, $this->transport->requests());
+        self::assertSame([5.0], $this->sleeper->sleeps);
+    }
+
+    public function testAnIndexDeletedDuringCreationNamesIt(): void
+    {
+        $this->transport->queueJson(409, ['error' => 'index_deleted_during_creation', 'message' => 'Deleted while being created.', 'id' => self::INDEX]);
+
+        try {
+            $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el');
+            self::fail('No exception');
+        } catch (ApiException $e) {
+            self::assertSame('index_deleted_during_creation', $e->errorCode());
+            self::assertSame(self::INDEX, $e->decodedBody()['id'] ?? null);
+        }
+        self::assertCount(1, $this->transport->requests());
+    }
+
     public function testRefreshFromAChosenBase(): void
     {
         $this->transport->queueJson(200, ['data' => self::devIndex(), 'copied' => [], 'fields_added' => [], 'reindex_recommended' => false]);

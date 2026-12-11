@@ -212,10 +212,10 @@
                         }
                     },
                     "403": {
-                        "description": "insufficient_scope (indexes:manage)"
+                        "description": "insufficient_scope (indexes:manage), or wrong_key_environment: a production key on one of its production indexes"
                     },
                     "404": {
-                        "description": "not_found: no such development index for this key (a production index answers the same)"
+                        "description": "not_found: no such index for this key. A development key asking for a production index, and a production key asking for a development index, answer the same"
                     },
                     "503": {
                         "description": "development_indexes_disabled"
@@ -1143,13 +1143,21 @@
                         }
                     },
                     "403": {
-                        "description": "insufficient_scope (indexes:manage)"
+                        "description": "insufficient_scope (indexes:manage), or wrong_key_environment: a production key on one of its production indexes"
                     },
                     "404": {
-                        "description": "not_found: no such development index for this key (a production index answers the same)"
+                        "description": "not_found: no such index for this key. A development key asking for a production index, and a production key asking for a development index, answer the same"
                     },
                     "409": {
-                        "description": "schema_changed (`differences`; nothing was changed), production_index_not_found, ambiguous_production_index, rebuild_in_progress or index_not_editable",
+                        "description": "schema_changed (`differences`; nothing was changed), production_index_not_found, ambiguous_production_index, rebuild_in_progress, index_not_editable, or index_locked (another refresh of the index is running; retry after Retry-After)",
+                        "headers": {
+                            "Retry-After": {
+                                "description": "index_locked only",
+                                "schema": {
+                                    "type": "integer"
+                                }
+                            }
+                        },
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -2331,6 +2339,11 @@
                                             "description": "development_index_limit_reached: the most development names a website may have",
                                             "type": "integer",
                                             "example": 3
+                                        },
+                                        "id": {
+                                            "description": "index_deleted_during_creation: the index that was deleted",
+                                            "type": "string",
+                                            "format": "uuid"
                                         },
                                         "dev_names": {
                                             "description": "development_index_limit_reached: the website's development names",

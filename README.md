@@ -230,7 +230,8 @@ $api->upsertProducts($index->id(), $products); // as on any index
 `developmentIndexes($websiteId)` lists the site's development indexes of every
 name, and `deleteDevelopmentIndex($indexId)` deletes one. To copy production's
 setup again (new synonyms, rules, fields). After a lost answer the SDK repeats
-the refresh, and the repeat finds nothing left to change, so it can report
+the refresh (and waits out `index_locked` while another refresh of the index
+runs), and the repeat finds nothing left to change, so it can report
 no added fields and no reindex although the first call changed them: when
 in doubt, write the products again.
 

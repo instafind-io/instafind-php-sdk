@@ -428,7 +428,9 @@ final class IntegrationApi
      * @throws ApiException `index_being_created` still after every try; `ambiguous_production_index`
      *         (send `$baseIndexId`; `candidates` in the body); `production_index_not_found` (send `$schema`);
      *         422 `invalid_base_index` (`$baseIndexId` is not an active production index of the website in
-     *         the language); 422 `base_index_has_no_identifier`; 503 `development_indexes_disabled` …
+     *         the language); 422 `base_index_has_no_identifier`; 409 `index_deleted_during_creation`
+     *         (the index was deleted while being created; its `id` is in {@see ApiException::decodedBody()};
+     *         ensure again); 503 `development_indexes_disabled` …
      * @throws InstafindException
      */
     public function ensureDevelopmentIndex(string $websiteId, string $devName, string $langcode, ?IndexSchema $schema = null, ?string $baseIndexId = null): DevelopmentIndexResult
@@ -494,6 +496,10 @@ final class IntegrationApi
      * first call changed fields. Write the products again after any refresh
      * that added fields, or when in doubt.
      *
+     * While another refresh of the same index runs, Instafind answers 409
+     * `index_locked` with Retry-After; the SDK waits and repeats it like any
+     * temporary answer ({@see ClientOptions} retry policy), then throws it.
+     *
      * @throws SchemaChangedException when a field's type changed on production and the index holds
      *         products, or production has its identifier or title under another field id; nothing was
      *         changed: delete the index and ensure it again
@@ -501,7 +507,7 @@ final class IntegrationApi
      * @throws IndexNotFoundException for an index the key does not reach: with a development key,
      *         every production index
      * @throws ApiException 422 `invalid_base_index`, 409 `production_index_not_found`,
-     *         `ambiguous_production_index`, `rebuild_in_progress` …
+     *         `ambiguous_production_index`, `rebuild_in_progress`, `index_locked` once the retries are spent …
      * @throws InstafindException
      */
     public function refreshDevelopmentIndex(string $indexId, ?string $baseIndexId = null): SettingsRefreshResult
