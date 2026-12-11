@@ -8,6 +8,15 @@ is public API. Changes are written as files in `changelog.d/`, never here:
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-11
+
+### Added
+
+- Development indexes: `IntegrationApi::ensureDevelopmentIndex()` finds or creates a developer's or a staging server's index of a website by name and language, with the setup of the production index; `developmentIndexes()`, `refreshDevelopmentIndex()` (copies production's setup again) and `deleteDevelopmentIndex()`. They need a development key (`ifd_…`). `ensureDevelopmentIndex()` waits by itself while another request creates the same index.
+- `SearchIndex::environment()`, `isDevelopment()` and `development()` (`DevelopmentInfo`: development name, base index, expiry, product count and limit); `KeyInfo::environment()` and `isDevelopment()`.
+- `DevelopmentIndexLimitException` (`limit()`, `devNames()`, `existing()`), `SchemaChangedException` (`differences()`, `fieldsAdded()`), `ProductLimitReachedException` (`limit()`, `stored()`), `WrongKeyEnvironmentException` and `MappingUpdateFailedException` (`fieldId()`, `fieldsAdded()`), thrown for the API's `development_index_limit_reached`, `schema_changed`, `product_limit_reached`, `wrong_key_environment` and `mapping_update_failed`.
+- `Testing\InMemoryInstafind`: a stateful in-memory Instafind as a `Transport`, for an application's tests without network or key. It answers development indexes, fields, product writes and deletes (rejecting undeclared fields as Instafind does), stored products and their ids, and public search, with Instafind's default limits.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
@@ -50,7 +59,8 @@ is public API. Changes are written as files in `changelog.d/`, never here:
 - `RetryPolicy`: temporary answers (429, 503, the "wait and retry" 409s) and unanswered idempotent requests are repeated.
 - Every request sends `User-Agent: instafind-php-sdk/<version> (<integration>/<version>; <site>)` from `UserAgent` and `Sdk::VERSION`.
 
-[Unreleased]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/instafind-io/instafind-php-sdk/releases/tag/v1.0.0
