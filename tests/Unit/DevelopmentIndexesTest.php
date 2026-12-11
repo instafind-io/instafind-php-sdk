@@ -98,6 +98,8 @@ final class DevelopmentIndexesTest extends TestCase
         yield 'space' => ['nik os'];
         yield 'slash' => ['a/b'];
         yield 'too long' => [str_repeat('a', 33)];
+        yield 'trailing newline' => ["nikos\n"];
+        yield 'reserved with a trailing newline' => ["prod\n"];
         yield 'production' => ['production'];
         yield 'prod' => ['prod'];
         yield 'live' => ['live'];

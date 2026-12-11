@@ -8,9 +8,10 @@ use Instafind\Sdk\Integration\SchemaDifference;
 use Instafind\Sdk\Support\Data;
 
 /**
- * A refresh of a development index found fields whose type changed on
- * production while the index holds products (409 `schema_changed`). Nothing
- * was changed: delete the index and ensure it again, then write the products.
+ * A refresh of a development index found fields whose type differs from
+ * production's, or production's identifier or title under another field id
+ * (409 `schema_changed`). Nothing was changed: delete the index and ensure it
+ * again, then write the products.
  */
 class SchemaChangedException extends ApiException
 {

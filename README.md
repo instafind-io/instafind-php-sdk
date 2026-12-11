@@ -245,7 +245,7 @@ try {
         // write the products again: they were shaped with the old setup
     }
 } catch (SchemaChangedException $e) {
-    // A field's type changed on production and the index holds products.
+    // A field's type differs from production's (with or without products).
     // Nothing changed: delete the index, ensure it again, write the products.
     foreach ($e->differences() as $d) {
         echo $d->fieldId(), ': ', $d->developmentType(), ' → ', $d->productionType(), "\n";

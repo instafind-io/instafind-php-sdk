@@ -73,7 +73,7 @@ final class IntegrationApi
      * up to 32, starting with a letter or digit. `production`, `prod` and
      * `live` are refused.
      */
-    public const DEV_NAME_PATTERN = '/^[a-z0-9][a-z0-9-]{0,31}$/';
+    public const DEV_NAME_PATTERN = '/^[a-z0-9][a-z0-9-]{0,31}\z/';
 
     /** How often {@see self::ensureDevelopmentIndex()} asks while another request creates the index. */
     public const ENSURE_ATTEMPTS = 12;
@@ -500,9 +500,9 @@ final class IntegrationApi
      * another operation, Instafind answers 409 `index_locked` with Retry-After; the SDK waits and repeats it like any
      * temporary answer ({@see ClientOptions} retry policy), then throws it.
      *
-     * @throws SchemaChangedException when a field's type changed on production and the index holds
-     *         products, or production has its identifier or title under another field id; nothing was
-     *         changed: delete the index and ensure it again
+     * @throws SchemaChangedException when a field's type differs between production and the index, or
+     *         production has its identifier or title under another field id; nothing was changed: delete
+     *         the index and ensure it again
      * @throws WrongKeyEnvironmentException with a production key on a production index
      * @throws IndexNotFoundException for an index the key does not reach: with a development key,
      *         every production index

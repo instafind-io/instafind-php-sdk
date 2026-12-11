@@ -337,7 +337,6 @@ final class InMemoryInstafind implements Transport
         }
 
         $added = [];
-        $changed = [];
         $differences = [];
         foreach ($production['fields'] as $field) {
             $own = $index->fields[$field['field_id']] ?? null;
@@ -352,15 +351,15 @@ final class InMemoryInstafind implements Transport
                 }
                 $added[] = $field['field_id'];
             } elseif ($own['type'] !== $field['type']) {
-                $changed[] = $field['field_id'];
                 $differences[] = ['field_id' => $field['field_id'], 'production_type' => $field['type'], 'development_type' => $own['type']];
             }
         }
-        if ($differences !== [] && $index->products !== []) {
-            return self::json(409, ['error' => 'schema_changed', 'message' => 'Field types changed on production; delete the development index and create it again.', 'differences' => $differences]);
+        if ($differences !== []) {
+            // As Instafind: any type difference, products or not.
+            return self::json(409, ['error' => 'schema_changed', 'message' => 'Field types differ from production; delete the development index and create it again.', 'differences' => $differences]);
         }
         foreach ($production['fields'] as $field) {
-            if (in_array($field['field_id'], [...$added, ...$changed], true)) {
+            if (in_array($field['field_id'], $added, true)) {
                 $this->indexes[$id]->fields[$field['field_id']] = self::field($field);
             }
         }
@@ -371,7 +370,7 @@ final class InMemoryInstafind implements Transport
             'data' => $this->resource($this->indexes[$id]),
             'copied' => [],
             'fields_added' => $added,
-            'reindex_recommended' => $added !== [] || $changed !== [],
+            'reindex_recommended' => $added !== [],
         ]);
     }
 

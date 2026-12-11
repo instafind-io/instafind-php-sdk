@@ -190,7 +190,7 @@ final class InMemoryInstafindTest extends TestCase
         self::assertFalse($this->api->refreshDevelopmentIndex($id)->reindexRecommended());
     }
 
-    public function testRefreshRefusesAChangedTypeWhileTheIndexHoldsProducts(): void
+    public function testRefreshRefusesAChangedTypeWithOrWithoutProducts(): void
     {
         $this->instafind->withProductionIndex('el', IndexSchema::fromFields(['sku' => FieldType::Identifier, 'size' => FieldType::Attribute]));
         $id = $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el')->index()->id();
@@ -206,10 +206,15 @@ final class InMemoryInstafindTest extends TestCase
             self::assertSame('attribute', $e->differences()[0]->developmentType());
         }
 
-        // Without products, the type is replaced.
+        // Without products too; nothing changes.
         $this->api->deleteProducts($id, ['1']);
-        $result = $this->api->refreshDevelopmentIndex($id);
-        self::assertSame('size', $result->index()->fieldDefinitions()[1]->type());
+        try {
+            $this->api->refreshDevelopmentIndex($id);
+            self::fail('No exception');
+        } catch (SchemaChangedException $e) {
+            self::assertSame('size', $e->differences()[0]->fieldId());
+        }
+        self::assertSame('attribute', $this->api->fieldDefinitions($id)[1]->type());
     }
 
     public function testRefreshWithoutAProductionIndex(): void

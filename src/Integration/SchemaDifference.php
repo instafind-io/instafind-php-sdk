@@ -7,8 +7,8 @@ namespace Instafind\Sdk\Integration;
 use Instafind\Sdk\Support\Data;
 
 /**
- * A field whose type differs between production and a development index that
- * holds products ({@see \Instafind\Sdk\Exception\SchemaChangedException::differences()}).
+ * A field whose type differs between production and a development index
+ * ({@see \Instafind\Sdk\Exception\SchemaChangedException::differences()}).
  */
 final class SchemaDifference
 {
