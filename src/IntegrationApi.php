@@ -405,7 +405,13 @@ final class IntegrationApi
      * rules, campaigns, widget), never its products. Safe to repeat: the
      * identity is in the URL, so the SDK repeats it after a lost answer, and
      * while another request is creating the same index it waits (up to
-     * {@see self::ENSURE_ATTEMPTS} tries, honouring Retry-After).
+     * {@see self::ENSURE_ATTEMPTS} tries, honouring Retry-After). A creation
+     * abandoned by a crashed request clears after about two minutes.
+     *
+     * {@see DevelopmentIndexResult::wasCreated()} can be false for an index
+     * this call created, when the first answer was lost and the repeated
+     * request found it. Decide whether to load products from
+     * `index()->development()->productCount() === 0`, not from wasCreated().
      *
      * `$schema` is used only when the website has no production index in the
      * language: the index is then built from these fields. `$baseIndexId`
@@ -438,8 +444,18 @@ final class IntegrationApi
             try {
                 return new DevelopmentIndexResult(self::map($this->api->send($request)));
             } catch (ApiException $e) {
-                if ($e->errorCode() !== 'index_being_created' || $attempt >= self::ENSURE_ATTEMPTS) {
+                if ($e->errorCode() !== 'index_being_created') {
                     throw $e;
+                }
+                if ($attempt >= self::ENSURE_ATTEMPTS) {
+                    throw new ApiException(
+                        $e->getMessage() . ' Still being created after ' . self::ENSURE_ATTEMPTS . ' tries. A creation abandoned by a failed request clears after about two minutes; try again then.',
+                        $e->status(),
+                        $e->errorCode(),
+                        $e->retryAfter(),
+                        $e->body(),
+                        $e,
+                    );
                 }
                 $retryAfter = $e->retryAfter();
                 $this->sleeper->sleep((float) ($retryAfter !== null && $retryAfter > 0 ? min($retryAfter, self::ENSURE_MAX_DELAY) : self::ENSURE_DELAY));
@@ -465,6 +481,12 @@ final class IntegrationApi
      * merged: production's new fields are added, the index's own are kept.
      * `$baseIndexId` picks the production index when the one it was copied
      * from is gone and there are several.
+     *
+     * The SDK repeats it after a lost answer, and the repeat finds nothing
+     * left to change: it can report no added fields and
+     * {@see SettingsRefreshResult::reindexRecommended()} false although the
+     * first call changed fields. Write the products again after any refresh
+     * that added fields, or when in doubt.
      *
      * @throws SchemaChangedException when a field's type changed on production and the index holds
      *         products; nothing was changed: delete the index and ensure it again

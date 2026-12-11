@@ -318,6 +318,60 @@ final class InMemoryInstafindTest extends TestCase
         $this->public->search('missing', SearchQuery::text('x'));
     }
 
+    public function testAProductWithAnUndeclaredFieldIsRejectedInsideThe200(): void
+    {
+        $id = $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el', $this->schema)->index()->id();
+
+        $write = $this->api->upsertProducts($id, [['sku' => '1', 'title' => 'Shoe'], ['sku' => '2', 'colour' => 'red', 'size' => 'XL']]);
+
+        self::assertSame(1, $write->successful());
+        self::assertSame(1, $write->failed());
+        self::assertSame('2', $write->errors()[0]->id());
+        self::assertSame('unknown_field: colour, size', $write->errors()[0]->reason());
+        self::assertSame(['1'], array_map('strval', array_keys($this->instafind->documents($id))));
+
+        $single = $this->api->upsertProduct($id, '3', ['colour' => 'red']);
+        self::assertSame('unknown_field: colour', $single->errors()[0]->reason());
+    }
+
+    public function testTheDevNameLimitIsThreeByDefaultAndNullTurnsItOff(): void
+    {
+        foreach (['a', 'b', 'c'] as $name) {
+            $this->api->ensureDevelopmentIndex(self::WEBSITE, $name, 'el', $this->schema);
+        }
+        try {
+            $this->api->ensureDevelopmentIndex(self::WEBSITE, 'd', 'el', $this->schema);
+            self::fail('No exception');
+        } catch (DevelopmentIndexLimitException $e) {
+            self::assertSame(3, $e->limit());
+        }
+
+        $this->use(new InMemoryInstafind(devNameLimit: null));
+        foreach (['a', 'b', 'c', 'd', 'e'] as $name) {
+            $this->api->ensureDevelopmentIndex(self::WEBSITE, $name, 'el', $this->schema);
+        }
+        self::assertCount(5, $this->api->developmentIndexes(self::WEBSITE));
+    }
+
+    public function testSearchKeepsFieldNamesAsSentAndIgnoresReservedParameters(): void
+    {
+        $schema = IndexSchema::fromFields(['sku' => FieldType::Identifier, 'title' => FieldType::Title, 'a-b' => FieldType::Attribute, 'name' => FieldType::Attribute]);
+        $id = $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el', $schema)->index()->id();
+        $this->api->upsertProducts($id, [['sku' => '1', 'a-b' => 'x', 'name' => 'one'], ['sku' => '2', 'a-b' => 'y', 'name' => 'two']]);
+
+        self::assertSame(['2'], self::ids($this->public->search($id, SearchQuery::text()->filter('a-b', ['y']))));
+
+        // `name`, `fill` … are the API's own parameters, never field filters.
+        $reserved = $this->public->search($id, SearchQuery::text()->param('name', 'one')->param('fill', 'x')->param('picks_ignore', ['1']));
+        self::assertSame(2, $reserved->total());
+        self::assertSame([], $reserved->ignoredFilters());
+
+        // A dotted name stays dotted (parse_str() would make it `a_b`), so it is an unknown field.
+        $dotted = $this->public->search($id, SearchQuery::text()->param('a.b', ['y']));
+        self::assertSame(2, $dotted->total());
+        self::assertSame('a.b', $dotted->ignoredFilters()[0]->param());
+    }
+
     public function testUnknownRoutesAnswer404(): void
     {
         $id = $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el', $this->schema)->index()->id();

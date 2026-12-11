@@ -204,7 +204,13 @@ $api->upsertProducts($index->id(), $products); // as on any index
   language yet: the index is then built from it. With several production
   indexes in the language, pass the one to copy as `$baseIndexId`.
 - `ensureDevelopmentIndex()` is safe to repeat, and waits by itself while
-  another request is creating the same index.
+  another request is creating the same index. If it still gives up
+  (`index_being_created`), a creation abandoned by a failed request clears
+  after about two minutes; try again then.
+- `wasCreated()` can be `false` for an index the call did create, when its
+  first answer was lost and the SDK's repeat found the index. Decide whether
+  to load products from `$index->development()->productCount() === 0`, not
+  from `wasCreated()`.
 - A site has room for 3 development names by default. A name that has an
   index may always add another language. At the limit,
   `DevelopmentIndexLimitException` says the `limit()` and what takes the
@@ -215,7 +221,10 @@ $api->upsertProducts($index->id(), $products); // as on any index
 
 `developmentIndexes($websiteId)` lists the site's development indexes of every
 name, and `deleteDevelopmentIndex($indexId)` deletes one. To copy production's
-setup again (new synonyms, rules, fields):
+setup again (new synonyms, rules, fields). After a lost answer the SDK repeats
+the refresh, and the repeat finds nothing left to change, so it can report
+no added fields and no reindex although the first call changed them: when
+in doubt, write the products again.
 
 ```php
 use Instafind\Sdk\Exception\SchemaChangedException;
@@ -223,7 +232,7 @@ use Instafind\Sdk\Exception\SchemaChangedException;
 try {
     $refresh = $api->refreshDevelopmentIndex($index->id());
     $refresh->fieldsAdded();             // production's new fields; the index's own stay
-    if ($refresh->reindexRecommended()) {
+    if ($refresh->reindexRecommended() || $refresh->fieldsAdded() !== []) {
         // write the products again: they were shaped with the old setup
     }
 } catch (SchemaChangedException $e) {
@@ -375,9 +384,12 @@ value and filters by exact value (or a range on numbers), with paging and
 sorting; it does no ranking, facets or merchandising. Any other route answers
 404 `route_not_supported`.
 
-- `new InMemoryInstafind(productLimit: 2, devNameLimit: 1)` makes the limits
-  small enough to test what your code does at them (`productLimit: null`
-  turns the product limit off; the default is Instafind's 20,000).
+- Limits are Instafind's defaults: 20,000 products per index and 3
+  development names. `new InMemoryInstafind(productLimit: 2, devNameLimit: 1)`
+  makes them small enough to test what your code does at them; `null` turns
+  one off.
+- As Instafind, it rejects a product with a field the index does not declare
+  (`unknown_field: …` inside the 200).
 - Without a production index, an ensure needs the schema, as against a real
   site without one. `withProductionIndex('el', $schema)` gives the site one:
   an ensure without a schema then copies its fields, and calling it again with

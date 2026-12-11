@@ -24,7 +24,12 @@ final class DevelopmentIndexResult
         return new SearchIndex(Data::map($this->raw, 'data'));
     }
 
-    /** True when this call created the index, false when it existed. */
+    /**
+     * True when this call created the index, false when it existed. False can
+     * also follow a repeated request whose first answer was lost: that first
+     * request created it. To decide whether to load products, check
+     * `index()->development()->productCount() === 0` instead.
+     */
     public function wasCreated(): bool
     {
         return Data::bool($this->raw, 'created');

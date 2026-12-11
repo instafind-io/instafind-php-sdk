@@ -10,6 +10,7 @@ use Instafind\Sdk\IntegrationApi;
 use Instafind\Sdk\PublicApi;
 use Instafind\Sdk\Schema\FieldType;
 use Instafind\Sdk\Schema\IndexSchema;
+use Instafind\Sdk\Search\SearchQuery;
 use Instafind\Sdk\Support\Clock;
 use Instafind\Sdk\Support\SystemClock;
 use Instafind\Sdk\Transport\Transport;
@@ -52,11 +53,6 @@ final class InMemoryInstafind implements Transport
 
     private const IDLE_DAYS = 30;
 
-    private const RESERVED_SEARCH_PARAMS = [
-        'id', 'q', 'context', 'limit', 'page', 'offset', 'sort', 'order', 'facet_size', 'facets', 'facet_sort',
-        'category_matches', 'browse', 'highlight', 'ignore_detected', 'strict', 'merchandising', 'sid',
-    ];
-
     private readonly Clock $clock;
 
     /**
@@ -79,12 +75,13 @@ final class InMemoryInstafind implements Transport
     /**
      * @param int|null $productLimit the most products a development index holds, Instafind's
      *                               default; null for no limit
-     * @param int|null $devNameLimit how many development names the website may have; null for any
+     * @param int|null $devNameLimit how many development names the website may have, Instafind's
+     *                               default; null for no limit
      */
     public function __construct(
         private readonly string $websiteId = self::WEBSITE_ID,
         private readonly ?int $productLimit = 20000,
-        private readonly ?int $devNameLimit = null,
+        private readonly ?int $devNameLimit = 3,
         ?Clock $clock = null,
     ) {
         $this->clock = $clock ?? new SystemClock();
@@ -161,8 +158,7 @@ final class InMemoryInstafind implements Transport
     {
         $parts = parse_url($request->url());
         $path = rtrim(is_array($parts) ? ($parts['path'] ?? '') : '', '/');
-        $query = [];
-        parse_str(is_array($parts) ? ($parts['query'] ?? '') : '', $query);
+        $query = self::parseQuery(is_array($parts) ? ($parts['query'] ?? '') : '');
         $body = null;
         if ($request->body() !== null && $request->body() !== '') {
             $decoded = json_decode($request->body(), true);
@@ -412,6 +408,15 @@ final class InMemoryInstafind implements Transport
                 $results[] = ['id' => $uid, 'status' => 'error', 'reason' => "The product has no $identifier."];
                 continue;
             }
+            $undeclared = array_values(array_filter(
+                array_map('strval', array_keys($product)),
+                fn(string $field): bool => $field !== $identifier && !isset($this->indexes[$id]->fields[$field]),
+            ));
+            if ($undeclared !== []) {
+                // As Instafind: the product is rejected inside the 200.
+                $results[] = ['id' => $uid, 'status' => 'error', 'reason' => 'unknown_field: ' . implode(', ', $undeclared)];
+                continue;
+            }
             /** @var array<string, mixed> $product */
             $writes[$uid] = $product;
             $results[] = ['id' => $uid, 'status' => 'ok', 'reason' => null];
@@ -535,7 +540,7 @@ final class InMemoryInstafind implements Transport
         $ignored = [];
         foreach ($query as $name => $values) {
             $name = (string) $name;
-            if (in_array($name, self::RESERVED_SEARCH_PARAMS, true)) {
+            if (in_array($name, SearchQuery::RESERVED, true)) {
                 continue;
             }
             if (!isset($this->indexes[$id]->fields[$name])) {
@@ -748,6 +753,40 @@ final class InMemoryInstafind implements Transport
     private function unsupported(Request $request): Response
     {
         return self::error(404, 'route_not_supported', 'InMemoryInstafind does not answer ' . $request->method() . ' ' . $request->url() . '.');
+    }
+
+    /**
+     * The query string as the API reads it (`key[]=` lists, `key[sub]=`
+     * maps), keeping names as sent: parse_str() would turn dots and spaces
+     * in a field name into underscores.
+     *
+     * @return array<string, mixed>
+     */
+    private static function parseQuery(string $queryString): array
+    {
+        $query = [];
+        foreach (explode('&', $queryString) as $pair) {
+            if ($pair === '') {
+                continue;
+            }
+            [$name, $value] = array_pad(explode('=', $pair, 2), 2, '');
+            $name = urldecode($name);
+            $value = urldecode($value);
+            if (preg_match('/^(.+?)\[([^\]]*)\]$/', $name, $m) === 1) {
+                $list = $query[$m[1]] ?? [];
+                $list = is_array($list) ? $list : [];
+                if ($m[2] === '') {
+                    $list[] = $value;
+                } else {
+                    $list[$m[2]] = $value;
+                }
+                $query[$m[1]] = $list;
+            } else {
+                $query[$name] = $value;
+            }
+        }
+
+        return $query;
     }
 
     /**

@@ -153,6 +153,11 @@ final class DevelopmentIndexesTest extends TestCase
             self::fail('No exception');
         } catch (ApiException $e) {
             self::assertSame('index_being_created', $e->errorCode());
+            self::assertSame(409, $e->status());
+            self::assertSame(2, $e->retryAfter());
+            self::assertStringStartsWith('Being created. Still being created after 12 tries.', $e->getMessage());
+            self::assertStringContainsString('about two minutes', $e->getMessage());
+            self::assertInstanceOf(ApiException::class, $e->getPrevious());
         }
         self::assertCount(12, $this->transport->requests());
         self::assertCount(11, $this->sleeper->sleeps);
