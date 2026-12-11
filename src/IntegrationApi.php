@@ -496,8 +496,8 @@ final class IntegrationApi
      * first call changed fields. Write the products again after any refresh
      * that added fields, or when in doubt.
      *
-     * While another refresh of the same index runs, Instafind answers 409
-     * `index_locked` with Retry-After; the SDK waits and repeats it like any
+     * While another refresh of the index runs, or the index is busy with
+     * another operation, Instafind answers 409 `index_locked` with Retry-After; the SDK waits and repeats it like any
      * temporary answer ({@see ClientOptions} retry policy), then throws it.
      *
      * @throws SchemaChangedException when a field's type changed on production and the index holds

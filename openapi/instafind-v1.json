@@ -1149,7 +1149,7 @@
                         "description": "not_found: no such index for this key. A development key asking for a production index, and a production key asking for a development index, answer the same"
                     },
                     "409": {
-                        "description": "schema_changed (`differences`; nothing was changed), production_index_not_found, ambiguous_production_index, rebuild_in_progress, index_not_editable, or index_locked (another refresh of the index is running; retry after Retry-After)",
+                        "description": "schema_changed (`differences`; nothing was changed), production_index_not_found, ambiguous_production_index, rebuild_in_progress, index_not_editable, or index_locked (another refresh of the index is running, or the index is busy with another operation; retry after Retry-After)",
                         "headers": {
                             "Retry-After": {
                                 "description": "index_locked only",
