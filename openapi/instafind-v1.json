@@ -1149,7 +1149,7 @@
                         "description": "not_found: no such index for this key. A development key asking for a production index, and a production key asking for a development index, answer the same"
                     },
                     "409": {
-                        "description": "schema_changed (`differences`; nothing was changed), production_index_not_found, ambiguous_production_index, rebuild_in_progress, index_not_editable, or index_locked (another refresh of the index is running, or the index is busy with another operation; retry after Retry-After)",
+                        "description": "schema_changed (`differences`; nothing was changed beyond the fields in `fields_added`), production_index_not_found, ambiguous_production_index, rebuild_in_progress, index_not_editable, or index_locked (another refresh of the index is running, or the index is busy with another operation; retry after Retry-After)",
                         "headers": {
                             "Retry-After": {
                                 "description": "index_locked only",
@@ -1203,6 +1203,14 @@
                                                 },
                                                 "type": "object"
                                             }
+                                        },
+                                        "fields_added": {
+                                            "description": "schema_changed only: fields this refresh had added before it found the difference",
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string"
+                                            },
+                                            "example": []
                                         }
                                     },
                                     "type": "object"
@@ -1214,7 +1222,48 @@
                         "description": "invalid_base_index or base_index_has_no_identifier"
                     },
                     "503": {
-                        "description": "mapping_update_failed (retry) or development_indexes_disabled"
+                        "description": "mapping_update_failed (the search backend refused `field_id`; any fields in `fields_added` were added and the rules and settings were not copied: run the refresh again) or development_indexes_disabled",
+                        "headers": {
+                            "Retry-After": {
+                                "schema": {
+                                    "type": "integer"
+                                }
+                            }
+                        },
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "required": [
+                                        "error",
+                                        "message"
+                                    ],
+                                    "properties": {
+                                        "error": {
+                                            "type": "string",
+                                            "enum": [
+                                                "mapping_update_failed",
+                                                "development_indexes_disabled"
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "string"
+                                        },
+                                        "field_id": {
+                                            "description": "mapping_update_failed only",
+                                            "type": "string"
+                                        },
+                                        "fields_added": {
+                                            "description": "mapping_update_failed after some fields were added",
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
                     }
                 },
                 "security": [

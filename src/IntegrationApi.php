@@ -10,6 +10,7 @@ use Instafind\Sdk\Exception\DevelopmentIndexLimitException;
 use Instafind\Sdk\Exception\IndexNotFoundException;
 use Instafind\Sdk\Exception\InstafindException;
 use Instafind\Sdk\Exception\InvalidSchemaException;
+use Instafind\Sdk\Exception\MappingUpdateFailedException;
 use Instafind\Sdk\Exception\SchemaChangedException;
 use Instafind\Sdk\Exception\WrongKeyEnvironmentException;
 use Instafind\Sdk\Http\ApiClient;
@@ -90,15 +91,18 @@ final class IntegrationApi
 
     private readonly Sleeper $sleeper;
 
+    private readonly RetryPolicy $retryPolicy;
+
     public function __construct(string $baseUrl, Credential $credential, ?ClientOptions $options = null)
     {
         $options ??= new ClientOptions();
         $this->sleeper = $options->sleeper();
+        $this->retryPolicy = $options->retryPolicy(new RetryPolicy());
         $this->api = new ApiClient(
             $baseUrl,
             $options->transport(),
             $options->userAgent(),
-            $options->retryPolicy(new RetryPolicy()),
+            $this->retryPolicy,
             $options->timeout(self::DEFAULT_TIMEOUT),
             $credential,
             $this->sleeper,
@@ -500,9 +504,17 @@ final class IntegrationApi
      * another operation, Instafind answers 409 `index_locked` with Retry-After; the SDK waits and repeats it like any
      * temporary answer ({@see ClientOptions} retry policy), then throws it.
      *
+     * A 503 `mapping_update_failed` is a partial refresh: some fields were
+     * added, the rules and settings not copied. The SDK runs the refresh
+     * again under the same retry policy, which is safe (it adds only what is
+     * missing), and the result's {@see SettingsRefreshResult::fieldsAdded()}
+     * includes the fields the failed attempts added.
+     *
      * @throws SchemaChangedException when a field's type differs between production and the index, or
-     *         production has its identifier or title under another field id; nothing was changed: delete
-     *         the index and ensure it again
+     *         production has its identifier or title under another field id; nothing was changed but
+     *         its fieldsAdded(): delete the index and ensure it again
+     * @throws MappingUpdateFailedException when the search backend still refuses a field after the
+     *         retries: the refresh is partial; run it again later, then write the products again
      * @throws WrongKeyEnvironmentException with a production key on a production index
      * @throws IndexNotFoundException for an index the key does not reach: with a development key,
      *         every production index
@@ -513,8 +525,32 @@ final class IntegrationApi
     public function refreshDevelopmentIndex(string $indexId, ?string $baseIndexId = null): SettingsRefreshResult
     {
         $body = $baseIndexId === null ? null : ['base_index_id' => $baseIndexId];
+        $request = $this->api->request('POST', self::BASE_PATH . '/search-indices/' . rawurlencode($indexId) . '/refresh-settings', [], $body, null, true);
 
-        return new SettingsRefreshResult($this->forIndex($indexId, 'POST', '/refresh-settings', $body, true));
+        // The client's retry loop, run here so that what a partial attempt
+        // added is not lost from the result.
+        $added = [];
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                $data = $this->sendForIndex($indexId, $request, RetryPolicy::none());
+                break;
+            } catch (InstafindException $e) {
+                if ($e instanceof MappingUpdateFailedException) {
+                    $added = [...$added, ...$e->fieldsAdded()];
+                }
+                $delay = $this->retryPolicy->delayBeforeRetry($e, $request, $attempt);
+                if ($delay === null) {
+                    throw $e;
+                }
+                $this->sleeper->sleep($delay);
+            }
+        }
+        if ($added !== []) {
+            $data['fields_added'] = array_values(array_unique([...$added, ...Data::strings($data, 'fields_added')]));
+            $data['reindex_recommended'] = true;
+        }
+
+        return new SettingsRefreshResult($data);
     }
 
     /**
@@ -838,9 +874,16 @@ final class IntegrationApi
      */
     private function forIndex(string $indexId, string $method, string $path, ?array $json = null, ?bool $idempotent = null, array $query = []): array
     {
-        $request = $this->api->request($method, self::BASE_PATH . '/search-indices/' . rawurlencode($indexId) . $path, $query, $json, null, $idempotent);
+        return $this->sendForIndex($indexId, $this->api->request($method, self::BASE_PATH . '/search-indices/' . rawurlencode($indexId) . $path, $query, $json, null, $idempotent));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function sendForIndex(string $indexId, Request $request, ?RetryPolicy $retryPolicy = null): array
+    {
         try {
-            return self::map($this->api->send($request));
+            return self::map($this->api->send($request, $retryPolicy));
         } catch (ApiException $e) {
             if ($e->status() === 404 && $e->errorCode() === 'not_found') {
                 // The integration API answers a plain `not_found` for an

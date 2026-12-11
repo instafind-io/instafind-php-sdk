@@ -235,6 +235,13 @@ holds the index), and the repeat finds nothing left to change, so it can report
 no added fields and no reindex although the first call changed them: when
 in doubt, write the products again.
 
+If the search backend refuses a field midway (503 `mapping_update_failed`),
+the refresh is partial: some fields were added, the rules and settings not
+copied. The SDK runs it again by itself, which is safe, and the result's
+`fieldsAdded()` includes what the failed attempts added. If it still fails,
+`MappingUpdateFailedException` says which field (`fieldId()`): run the
+refresh again later.
+
 ```php
 use Instafind\Sdk\Exception\SchemaChangedException;
 
@@ -246,7 +253,8 @@ try {
     }
 } catch (SchemaChangedException $e) {
     // A field's type differs from production's (with or without products).
-    // Nothing changed: delete the index, ensure it again, write the products.
+    // Nothing changed beyond $e->fieldsAdded(): delete the index, ensure it
+    // again, write the products.
     foreach ($e->differences() as $d) {
         echo $d->fieldId(), ': ', $d->developmentType(), ' → ', $d->productionType(), "\n";
     }
@@ -326,6 +334,7 @@ Every failure of a request extends `Instafind\Sdk\Exception\InstafindException`:
 | `DevelopmentIndexLimitException` | The site has no room for another development name: `limit()`, `devNames()`, `existing()`. It extends `ApiException`. |
 | `SchemaChangedException` | A refresh of a development index found a field whose type changed on production: `differences()`. It extends `ApiException`. |
 | `WrongKeyEnvironmentException` | The operation needs the other kind of key (403 `wrong_key_environment`): development indexes need a development key, creating a production index or sending orders a production key. It extends `ApiException`. |
+| `MappingUpdateFailedException` | The search backend refused a field (503 `mapping_update_failed`), after the SDK's retries: `fieldId()`, and `fieldsAdded()` for a partial refresh of a development index. It extends `ApiException`. |
 | `ProductLimitReachedException` | A write would take a development index above its product limit: `limit()`, `stored()`. It extends `ApiException`. |
 | `TransportException` | No answer arrived: DNS, refused connection, TLS, timeout. |
 | `InvalidSchemaException` | An index schema breaks a rule of the API. Nothing was sent. |

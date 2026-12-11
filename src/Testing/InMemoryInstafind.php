@@ -345,7 +345,7 @@ final class InMemoryInstafind implements Transport
                     && in_array($field['type'], array_column($index->fields, 'type'), true)) {
                     // An index has one identifier and one title: production has
                     // it under another field id. Only recreating resolves that.
-                    return self::json(409, ['error' => 'schema_changed', 'message' => 'Production has its ' . $field['type'] . ' under another field id; delete the development index and create it again.', 'differences' => [
+                    return self::json(409, ['error' => 'schema_changed', 'message' => 'Production has its ' . $field['type'] . ' under another field id; delete the development index and create it again.', 'fields_added' => [], 'differences' => [
                         ['field_id' => $field['field_id'], 'production_type' => $field['type'], 'development_type' => null],
                     ]]);
                 }
@@ -356,7 +356,7 @@ final class InMemoryInstafind implements Transport
         }
         if ($differences !== []) {
             // As Instafind: any type difference, products or not.
-            return self::json(409, ['error' => 'schema_changed', 'message' => 'Field types differ from production; delete the development index and create it again.', 'differences' => $differences]);
+            return self::json(409, ['error' => 'schema_changed', 'message' => 'Field types differ from production; delete the development index and create it again.', 'fields_added' => [], 'differences' => $differences]);
         }
         foreach ($production['fields'] as $field) {
             if (in_array($field['field_id'], $added, true)) {

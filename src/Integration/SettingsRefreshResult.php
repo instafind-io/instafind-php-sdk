@@ -42,7 +42,8 @@ final class SettingsRefreshResult
     }
 
     /**
-     * Fields production has that the index lacked, now added.
+     * Fields production has that the index lacked, now added, including those
+     * an attempt the SDK repeated after `mapping_update_failed` added.
      *
      * @return list<string>
      */

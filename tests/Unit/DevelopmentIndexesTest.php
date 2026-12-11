@@ -10,6 +10,7 @@ use Instafind\Sdk\Exception\ApiException;
 use Instafind\Sdk\Exception\DevelopmentIndexLimitException;
 use Instafind\Sdk\Exception\IndexNotFoundException;
 use Instafind\Sdk\Exception\InvalidSchemaException;
+use Instafind\Sdk\Exception\MappingUpdateFailedException;
 use Instafind\Sdk\Exception\ProductLimitReachedException;
 use Instafind\Sdk\Exception\SchemaChangedException;
 use Instafind\Sdk\Exception\WrongKeyEnvironmentException;
@@ -289,6 +290,59 @@ final class DevelopmentIndexesTest extends TestCase
         self::assertSame([5.0], $this->sleeper->sleeps);
     }
 
+    public function testAPartialRefreshIsRunAgainAndKeepsWhatItAdded(): void
+    {
+        $this->transport
+            ->queueJson(503, ['error' => 'mapping_update_failed', 'message' => 'Refused.', 'field_id' => 'color', 'fields_added' => ['size']], ['retry-after' => '30'])
+            ->queueJson(200, ['data' => self::devIndex(), 'copied' => ['campaigns' => 1], 'fields_added' => ['color'], 'reindex_recommended' => false]);
+
+        $result = $this->api->refreshDevelopmentIndex(self::INDEX);
+
+        self::assertCount(2, $this->transport->requests());
+        self::assertSame([30.0], $this->sleeper->sleeps);
+        self::assertSame(['size', 'color'], $result->fieldsAdded());
+        self::assertTrue($result->reindexRecommended());
+        self::assertSame(['campaigns' => 1], $result->copied());
+    }
+
+    public function testAPartialRefreshThatKeepsFailing(): void
+    {
+        for ($i = 0; $i < 3; $i++) {
+            $this->transport->queueJson(503, ['error' => 'mapping_update_failed', 'message' => 'Refused.', 'field_id' => 'color', 'fields_added' => $i === 0 ? ['size'] : []], ['retry-after' => '1']);
+        }
+
+        try {
+            $this->api->refreshDevelopmentIndex(self::INDEX);
+            self::fail('No exception');
+        } catch (MappingUpdateFailedException $e) {
+            self::assertSame(503, $e->status());
+            self::assertSame('color', $e->fieldId());
+            self::assertSame([], $e->fieldsAdded());
+        }
+        self::assertCount(3, $this->transport->requests());
+    }
+
+    public function testARefreshOfAMissingIndex(): void
+    {
+        $this->transport->queueJson(404, ['error' => 'not_found', 'message' => 'Not found.']);
+
+        $this->expectException(IndexNotFoundException::class);
+        $this->api->refreshDevelopmentIndex(self::INDEX);
+    }
+
+    public function testAFieldTheSearchBackendRefuses(): void
+    {
+        $this->transport->queueJson(503, ['error' => 'mapping_update_failed', 'message' => 'Nothing was saved.', 'field_id' => 'color'], ['retry-after' => '60']);
+
+        try {
+            $this->api->addField(self::INDEX, 'color', FieldType::Color);
+            self::fail('No exception');
+        } catch (MappingUpdateFailedException $e) {
+            self::assertSame('color', $e->fieldId());
+            self::assertSame([], $e->fieldsAdded());
+        }
+    }
+
     public function testAnIndexDeletedDuringCreationNamesIt(): void
     {
         $this->transport->queueJson(409, ['error' => 'index_deleted_during_creation', 'message' => 'Deleted while being created.', 'id' => self::INDEX]);
@@ -318,6 +372,7 @@ final class DevelopmentIndexesTest extends TestCase
         $this->transport->queueJson(409, [
             'error' => 'schema_changed', 'message' => 'Field types changed.',
             'differences' => [['field_id' => 'size', 'production_type' => 'size', 'development_type' => 'attribute']],
+            'fields_added' => ['color'],
         ]);
 
         try {
@@ -330,6 +385,7 @@ final class DevelopmentIndexesTest extends TestCase
             self::assertSame('size', $difference->productionType());
             self::assertSame('attribute', $difference->developmentType());
             self::assertSame('size', $difference->raw()['field_id']);
+            self::assertSame(['color'], $e->fieldsAdded());
         }
     }
 
