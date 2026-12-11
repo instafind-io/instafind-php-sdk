@@ -52,7 +52,23 @@ final class OpenApiContractTest extends TestCase
      * Response fields the SDK reads that a schema does not list yet. The
      * backend sends them.
      */
-    private const UNDOCUMENTED_FIELDS = [];
+    private const UNDOCUMENTED_FIELDS = [
+        // Development indexes (backend spec 2026-12-11-development-indexes.md §4.1, §3.1).
+        'SearchIndexResource' => ['environment', 'development'],
+        'GET /api/integration/v1/key' => ['environment'],
+    ];
+
+    /**
+     * Operations the SDK calls that the document does not have yet, as
+     * "METHOD path". The backend's development indexes (spec §4) add them;
+     * refresh the document from the backend once its export has them.
+     */
+    private const UNDOCUMENTED_OPERATIONS = [
+        'PUT /api/integration/v1/websites/{website}/development-indexes/{devName}/{langcode}',
+        'GET /api/integration/v1/websites/{website}/development-indexes',
+        'POST /api/integration/v1/search-indices/{index}/refresh-settings',
+        'DELETE /api/integration/v1/search-indices/{index}',
+    ];
 
     /**
      * The fields sendEverything() filters on (`brand[]=`, `price[]=`). Field
@@ -64,7 +80,7 @@ final class OpenApiContractTest extends TestCase
     private const FIELDS_READ = [
         'PublicSearchResponse' => ['results', 'banners', 'detected', 'merchandising', 'redirect', 'related', 'query_used', 'category_matches', 'applied', 'reason'],
         'ProductWriteResult' => ['successful', 'filtered', 'pending', 'failed', 'results', 'meta'],
-        'SearchIndexResource' => ['id', 'name', 'name_override', 'source', 'lifecycle_state', 'rebuild', 'langcode', 'status', 'field_definitions', 'created_at', 'updated_at'],
+        'SearchIndexResource' => ['id', 'name', 'name_override', 'source', 'lifecycle_state', 'rebuild', 'langcode', 'status', 'field_definitions', 'environment', 'development', 'created_at', 'updated_at'],
         'FieldDefinitionResource' => ['field_id', 'original_key', 'type', 'type_label', 'type_group', 'token', 'is_custom', 'split_delimiter', 'rebuild_pending', 'sample_values'],
         'StoredProduct' => ['product_uid', 'title', 'raw_data', 'processed_data', 'filtered', 'pending', 'updated_at'],
         'WebsiteResource' => ['id', 'slug', 'organization_id', 'name', 'domain', 'search_indices_count', 'created_at', 'updated_at'],
@@ -85,13 +101,23 @@ final class OpenApiContractTest extends TestCase
     {
         $operations = self::operations();
         $called = [];
+        foreach (self::UNDOCUMENTED_OPERATIONS as $key) {
+            self::assertArrayNotHasKey($key, $operations, "The document now has $key: remove it from UNDOCUMENTED_OPERATIONS.");
+        }
+        $undocumented = self::operationsOf(self::UNDOCUMENTED_OPERATIONS);
+        $calledUndocumented = [];
 
         foreach (self::sendEverything() as $request) {
             $parts = parse_url($request->url());
             self::assertIsArray($parts);
             $path = $parts['path'] ?? '';
             $operation = self::match($operations, $request->method(), $path);
-            self::assertNotNull($operation, 'Not in the OpenAPI document: ' . $request->method() . ' ' . $path);
+            if ($operation === null) {
+                $gap = self::match($undocumented, $request->method(), $path);
+                self::assertNotNull($gap, 'Not in the OpenAPI document: ' . $request->method() . ' ' . $path);
+                $calledUndocumented[$gap['key']] = true;
+                continue;
+            }
             $called[$operation['key']] = true;
 
             parse_str($parts['query'] ?? '', $query);
@@ -112,6 +138,8 @@ final class OpenApiContractTest extends TestCase
 
         $missing = array_diff(array_keys($operations), array_keys($called));
         self::assertSame([], array_values($missing), 'Operations of the document the SDK does not call.');
+        $missing = array_diff(self::UNDOCUMENTED_OPERATIONS, array_keys($calledUndocumented));
+        self::assertSame([], array_values($missing), 'UNDOCUMENTED_OPERATIONS the SDK does not call.');
     }
 
     public function testTheFieldsTheSdkReadsAreInTheSchemas(): void
@@ -136,8 +164,13 @@ final class OpenApiContractTest extends TestCase
     {
         $schema = self::dig(self::$document, 'paths', '/api/integration/v1/key', 'get', 'responses', '200', 'content', 'application/json', 'schema', 'properties', 'data', 'properties');
         self::assertIsArray($schema);
-        foreach (['id', 'kind', 'name', 'prefix', 'client', 'connected_url', 'website', 'scopes', 'all_indexes', 'search_index_ids', 'expires_at', 'created_at'] as $field) {
-            self::assertArrayHasKey($field, $schema);
+        $gaps = self::gaps(self::UNDOCUMENTED_FIELDS, 'GET /api/integration/v1/key');
+        foreach (['id', 'kind', 'name', 'prefix', 'client', 'connected_url', 'website', 'scopes', 'all_indexes', 'search_index_ids', 'environment', 'expires_at', 'created_at'] as $field) {
+            if (array_key_exists($field, $schema)) {
+                self::assertNotContains($field, $gaps, "The key response now documents $field: remove it from UNDOCUMENTED_FIELDS.");
+            } else {
+                self::assertContains($field, $gaps, "The key response has no field $field, which KeyInfo reads.");
+            }
         }
     }
 
@@ -241,6 +274,10 @@ final class OpenApiContractTest extends TestCase
         $integration->upsertProduct($index, '1', ['id' => '1'], RefreshMode::Immediate);
         $integration->deleteProduct($index, '1');
         $integration->deleteProducts($index, ['1'], RefreshMode::WaitFor);
+        $integration->ensureDevelopmentIndex($website, 'nikos', 'el', IndexSchema::fromFields(['id' => FieldType::Identifier]), $index);
+        $integration->developmentIndexes($website);
+        $integration->refreshDevelopmentIndex($index, $index);
+        $integration->deleteDevelopmentIndex($index);
 
         return $transport->requests();
     }
@@ -271,13 +308,36 @@ final class OpenApiContractTest extends TestCase
                 $out[$key] = [
                     'key' => $key,
                     'method' => strtoupper($method),
-                    'regex' => '#^' . preg_replace('#\\\\\{[^/]+\\\\\}#', '[^/]+', preg_quote((string) $path, '#')) . '$#',
+                    'regex' => self::pathRegex((string) $path),
                     'parameters' => $parameters,
                 ];
             }
         }
 
         return $out;
+    }
+
+    /**
+     * Operations given as "METHOD path", in the shape {@see self::operations()} returns.
+     *
+     * @param list<string> $keys
+     *
+     * @return array<string, array{key: string, method: string, regex: string, parameters: list<string>}>
+     */
+    private static function operationsOf(array $keys): array
+    {
+        $out = [];
+        foreach ($keys as $key) {
+            [$method, $path] = explode(' ', $key, 2);
+            $out[$key] = ['key' => $key, 'method' => $method, 'regex' => self::pathRegex($path), 'parameters' => []];
+        }
+
+        return $out;
+    }
+
+    private static function pathRegex(string $path): string
+    {
+        return '#^' . preg_replace('#\\\\\{[^/]+\\\\\}#', '[^/]+', preg_quote($path, '#')) . '$#';
     }
 
     /**

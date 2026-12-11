@@ -48,7 +48,7 @@ From `v1.0.0` on, these rules decide what is breaking (major), and the README's
 - `src/Auth/`: `Credential`, `StaticKey`, and `OAuth/` (PKCE flow, `OAuthConnection`, the host's `TokenStore`).
 - `src/Http/`: `Request`, `Response`, `RetryPolicy`, `UserAgent`; `ApiClient` is `@internal` plumbing.
 - `src/Exception/`: everything thrown, under `InstafindException`.
-- `src/Testing/MockTransport.php`: public, for consumers' tests too.
+- `src/Testing/`: public, for consumers' tests too: `MockTransport` (scripted answers) and `InMemoryInstafind` (a stateful Instafind; `InMemoryIndex` is its `@internal` state).
 - `src/Sdk.php`: `Sdk::VERSION`, set only by `scripts/release.sh`.
 
 ## Checks

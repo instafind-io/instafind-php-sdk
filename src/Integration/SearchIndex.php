@@ -83,6 +83,28 @@ final class SearchIndex
         return array_map(static fn(array $f): FieldDefinition => new FieldDefinition($f), Data::maps($this->raw, 'field_definitions'));
     }
 
+    /**
+     * `production` or `development`. An index never changes environment, and
+     * a key reaches only indexes of its own.
+     */
+    public function environment(): string
+    {
+        return Data::string($this->raw, 'environment', 'production');
+    }
+
+    public function isDevelopment(): bool
+    {
+        return $this->environment() === 'development';
+    }
+
+    /** Whose development index it is and where its setup comes from; null for a production index. */
+    public function development(): ?DevelopmentInfo
+    {
+        $development = Data::map($this->raw, 'development');
+
+        return $development === [] ? null : new DevelopmentInfo($development);
+    }
+
     public function createdAt(): ?\DateTimeImmutable
     {
         return Data::date($this->raw, 'created_at');

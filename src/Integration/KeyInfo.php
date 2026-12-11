@@ -35,7 +35,7 @@ final class KeyInfo
         return Data::string($this->raw, 'name');
     }
 
-    /** The key's visible prefix (`ifk_…`), null for a connection. */
+    /** The key's visible prefix (`ifk_…`, `ifd_…` for a development key), null for a connection. */
     public function prefix(): ?string
     {
         return Data::stringOrNull($this->raw, 'prefix');
@@ -102,6 +102,21 @@ final class KeyInfo
     public function coversIndex(string $indexId): bool
     {
         return $this->coversAllIndexes() || in_array($indexId, $this->indexIds(), true);
+    }
+
+    /**
+     * `production`, or `development` for a development key (`ifd_…`), which
+     * reaches only the website's development indexes. A connection is
+     * always `production`.
+     */
+    public function environment(): string
+    {
+        return Data::string($this->raw, 'environment', 'production');
+    }
+
+    public function isDevelopment(): bool
+    {
+        return $this->environment() === 'development';
     }
 
     /** When it stops working, null for never. */

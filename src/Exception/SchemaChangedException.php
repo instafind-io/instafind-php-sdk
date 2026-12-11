@@ -1,0 +1,24 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Instafind\Sdk\Exception;
+
+use Instafind\Sdk\Integration\SchemaDifference;
+use Instafind\Sdk\Support\Data;
+
+/**
+ * A refresh of a development index found fields whose type changed on
+ * production while the index holds products (409 `schema_changed`). Nothing
+ * was changed: delete the index and ensure it again, then write the products.
+ */
+class SchemaChangedException extends ApiException
+{
+    /**
+     * @return list<SchemaDifference>
+     */
+    public function differences(): array
+    {
+        return array_map(static fn(array $d): SchemaDifference => new SchemaDifference($d), Data::maps($this->decodedBody() ?? [], 'differences'));
+    }
+}

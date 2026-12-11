@@ -6,9 +6,11 @@ namespace Instafind\Sdk;
 
 use Instafind\Sdk\Auth\Credential;
 use Instafind\Sdk\Exception\ApiException;
+use Instafind\Sdk\Exception\DevelopmentIndexLimitException;
 use Instafind\Sdk\Exception\IndexNotFoundException;
 use Instafind\Sdk\Exception\InstafindException;
 use Instafind\Sdk\Exception\InvalidSchemaException;
+use Instafind\Sdk\Exception\SchemaChangedException;
 use Instafind\Sdk\Http\ApiClient;
 use Instafind\Sdk\Http\Request;
 use Instafind\Sdk\Http\RetryPolicy;
@@ -19,6 +21,7 @@ use Instafind\Sdk\Integration\Analytics;
 use Instafind\Sdk\Integration\BulkWriteResult;
 use Instafind\Sdk\Integration\DefaultFiltersResult;
 use Instafind\Sdk\Integration\DefaultTemplateResult;
+use Instafind\Sdk\Integration\DevelopmentIndexResult;
 use Instafind\Sdk\Integration\FieldDefinition;
 use Instafind\Sdk\Integration\IndexSummary;
 use Instafind\Sdk\Integration\KeyInfo;
@@ -26,6 +29,7 @@ use Instafind\Sdk\Integration\OrdersResult;
 use Instafind\Sdk\Integration\RefreshMode;
 use Instafind\Sdk\Integration\SearchBehaviors;
 use Instafind\Sdk\Integration\SearchIndex;
+use Instafind\Sdk\Integration\SettingsRefreshResult;
 use Instafind\Sdk\Integration\StoredProduct;
 use Instafind\Sdk\Integration\StoredProductId;
 use Instafind\Sdk\Integration\StoredProductIdsPage;
@@ -34,6 +38,7 @@ use Instafind\Sdk\Integration\Website;
 use Instafind\Sdk\Schema\FieldType;
 use Instafind\Sdk\Schema\IndexSchema;
 use Instafind\Sdk\Support\Data;
+use Instafind\Sdk\Support\Sleeper;
 
 /**
  * Instafind's integration API (`/api/integration/v1`): indexes, their
@@ -62,11 +67,32 @@ final class IntegrationApi
     /** The most ids one page of {@see self::storedProductIds()} holds. */
     public const MAX_ID_PAGE = 5000;
 
+    /**
+     * What a development name may be: lower-case letters, digits and hyphens,
+     * up to 32, starting with a letter or digit. `production`, `prod` and
+     * `live` are refused.
+     */
+    public const DEV_NAME_PATTERN = '/^[a-z0-9][a-z0-9-]{0,31}$/';
+
+    /** How often {@see self::ensureDevelopmentIndex()} asks while another request creates the index. */
+    public const ENSURE_ATTEMPTS = 12;
+
+    private const RESERVED_DEV_NAMES = ['production', 'prod', 'live'];
+
+    /** Seconds between ensures when the answer has no Retry-After. */
+    private const ENSURE_DELAY = 5;
+
+    /** The longest Retry-After an ensure waits out. */
+    private const ENSURE_MAX_DELAY = 30;
+
     private readonly ApiClient $api;
+
+    private readonly Sleeper $sleeper;
 
     public function __construct(string $baseUrl, Credential $credential, ?ClientOptions $options = null)
     {
         $options ??= new ClientOptions();
+        $this->sleeper = $options->sleeper();
         $this->api = new ApiClient(
             $baseUrl,
             $options->transport(),
@@ -74,7 +100,7 @@ final class IntegrationApi
             $options->retryPolicy(new RetryPolicy()),
             $options->timeout(self::DEFAULT_TIMEOUT),
             $credential,
-            $options->sleeper(),
+            $this->sleeper,
         );
     }
 
@@ -370,6 +396,103 @@ final class IntegrationApi
         return $this->storedProducts($indexId, 1, 1)->total();
     }
 
+    // ---------------------------------------------------- development indexes
+
+    /**
+     * Find or create the development index of a development name in one
+     * language, with a development key (`ifd_…`). A new index gets the setup
+     * of the website's production index in that language (fields, synonyms,
+     * rules, campaigns, widget), never its products. Safe to repeat: the
+     * identity is in the URL, so the SDK repeats it after a lost answer, and
+     * while another request is creating the same index it waits (up to
+     * {@see self::ENSURE_ATTEMPTS} tries, honouring Retry-After).
+     *
+     * `$schema` is used only when the website has no production index in the
+     * language: the index is then built from these fields. `$baseIndexId`
+     * picks the production index when there are several
+     * (409 `ambiguous_production_index`).
+     *
+     * @throws \InvalidArgumentException on a development name the API would refuse
+     * @throws InvalidSchemaException on a langcode Instafind has no analyser for
+     * @throws DevelopmentIndexLimitException when the website has no place for another development name
+     * @throws ApiException `index_being_created` still after every try, `ambiguous_production_index`,
+     *         `production_index_not_found`, `base_index_has_no_identifier`, `wrong_key_environment`,
+     *         `development_indexes_disabled` …
+     * @throws InstafindException
+     */
+    public function ensureDevelopmentIndex(string $websiteId, string $devName, string $langcode, ?IndexSchema $schema = null, ?string $baseIndexId = null): DevelopmentIndexResult
+    {
+        self::assertDevName($devName);
+        IndexSchema::assertSupportedLangcode($langcode);
+        $body = [];
+        if ($baseIndexId !== null) {
+            $body['base_index_id'] = $baseIndexId;
+        }
+        if ($schema !== null) {
+            $body['fields'] = $schema->fields();
+        }
+        $path = self::BASE_PATH . '/websites/' . rawurlencode($websiteId) . '/development-indexes/' . rawurlencode($devName) . '/' . rawurlencode($langcode);
+        $request = $this->api->request('PUT', $path, [], $body === [] ? null : $body, null, true);
+
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                return new DevelopmentIndexResult(self::map($this->api->send($request)));
+            } catch (ApiException $e) {
+                if ($e->errorCode() !== 'index_being_created' || $attempt >= self::ENSURE_ATTEMPTS) {
+                    throw $e;
+                }
+                $retryAfter = $e->retryAfter();
+                $this->sleeper->sleep((float) ($retryAfter !== null && $retryAfter > 0 ? min($retryAfter, self::ENSURE_MAX_DELAY) : self::ENSURE_DELAY));
+            }
+        }
+    }
+
+    /**
+     * The website's development indexes, of every development name (the key
+     * is shared by the team). Indexes being deleted are left out.
+     *
+     * @return list<SearchIndex>
+     *
+     * @throws InstafindException
+     */
+    public function developmentIndexes(string $websiteId): array
+    {
+        return array_map(static fn(array $i): SearchIndex => new SearchIndex($i), Data::maps($this->get('/websites/' . rawurlencode($websiteId) . '/development-indexes'), 'data'));
+    }
+
+    /**
+     * Copy production's setup to a development index again. Fields are
+     * merged: production's new fields are added, the index's own are kept.
+     * `$baseIndexId` picks the production index when the one it was copied
+     * from is gone and there are several.
+     *
+     * @throws SchemaChangedException when a field's type changed on production and the index holds
+     *         products; nothing was changed: delete the index and ensure it again
+     * @throws IndexNotFoundException
+     * @throws InstafindException
+     */
+    public function refreshDevelopmentIndex(string $indexId, ?string $baseIndexId = null): SettingsRefreshResult
+    {
+        $body = $baseIndexId === null ? null : ['base_index_id' => $baseIndexId];
+
+        return new SettingsRefreshResult($this->forIndex($indexId, 'POST', '/refresh-settings', $body, true));
+    }
+
+    /**
+     * Delete a development index and its products. Its place is free at once.
+     * A production index cannot be deleted with a key: to a development key
+     * it does not exist ({@see IndexNotFoundException}). After a lost answer
+     * the SDK repeats the request, so an {@see IndexNotFoundException} can
+     * also mean the first one went through.
+     *
+     * @throws IndexNotFoundException
+     * @throws InstafindException
+     */
+    public function deleteDevelopmentIndex(string $indexId): void
+    {
+        $this->forIndex($indexId, 'DELETE', '');
+    }
+
     // ---------------------------------------------------------------- reports
 
     /**
@@ -557,6 +680,16 @@ final class IntegrationApi
     }
 
     // --------------------------------------------------------------- plumbing
+
+    private static function assertDevName(string $devName): void
+    {
+        if (preg_match(self::DEV_NAME_PATTERN, $devName) !== 1) {
+            throw new \InvalidArgumentException("'$devName' is not a development name: use up to 32 lower-case letters, digits and hyphens, starting with a letter or digit.");
+        }
+        if (in_array($devName, self::RESERVED_DEV_NAMES, true)) {
+            throw new \InvalidArgumentException("'$devName' cannot be a development name.");
+        }
+    }
 
     /**
      * A bulk delete's answer, refused unless it accounts for every id: an

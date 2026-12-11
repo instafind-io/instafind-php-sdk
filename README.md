@@ -174,6 +174,67 @@ the campaign page, default filters and templates, stored products, analytics,
 the index summary, orders and customer erasure. See `IntegrationApi` for the
 full list.
 
+### Development indexes
+
+A developer working on a site's integration gets their own indexes, found or
+created by name, instead of index ids copied into `.env`. They need the site's
+development key (`ifd_…`), which reaches only development indexes: never a
+production index, and a production key never reaches a development index.
+
+```php
+$api = new IntegrationApi('https://platform.instafind.io', new StaticKey($developmentKey));
+$key = $api->key();                       // $key->isDevelopment() === true
+
+// "nikos / el": created on the first call, found on every later one. A new
+// index gets the setup of the site's production index in that language
+// (fields, synonyms, rules, campaigns, widget), never its products.
+$result = $api->ensureDevelopmentIndex($key->websiteId(), 'nikos', 'el', $schema);
+$index = $result->index();
+$result->wasCreated();
+$index->development()->expiresAt();       // deleted after 30 days without use
+$index->development()->productLimit();    // 20,000 by default
+
+$api->upsertProducts($index->id(), $products); // as on any index
+```
+
+- The development name (`nikos`, or `staging` for a staging server) is up to
+  32 lower-case letters, digits and hyphens. `IntegrationApi::DEV_NAME_PATTERN`
+  is the rule; `production`, `prod` and `live` are refused.
+- `$schema` is used only when the site has no production index in the
+  language yet: the index is then built from it. With several production
+  indexes in the language, pass the one to copy as `$baseIndexId`.
+- `ensureDevelopmentIndex()` is safe to repeat, and waits by itself while
+  another request is creating the same index.
+- A site has room for 3 development names by default. A name that has an
+  index may always add another language. At the limit,
+  `DevelopmentIndexLimitException` says the `limit()` and what takes the
+  places (`devNames()`, `existing()`), so you can tell the developer what to
+  delete.
+- A write that would take an index above its product limit is refused whole
+  with `ProductLimitReachedException` (`limit()`, `stored()`).
+
+`developmentIndexes($websiteId)` lists the site's development indexes of every
+name, and `deleteDevelopmentIndex($indexId)` deletes one. To copy production's
+setup again (new synonyms, rules, fields):
+
+```php
+use Instafind\Sdk\Exception\SchemaChangedException;
+
+try {
+    $refresh = $api->refreshDevelopmentIndex($index->id());
+    $refresh->fieldsAdded();             // production's new fields; the index's own stay
+    if ($refresh->reindexRecommended()) {
+        // write the products again: they were shaped with the old setup
+    }
+} catch (SchemaChangedException $e) {
+    // A field's type changed on production and the index holds products.
+    // Nothing changed: delete the index, ensure it again, write the products.
+    foreach ($e->differences() as $d) {
+        echo $d->fieldId(), ': ', $d->developmentType(), ' → ', $d->productionType(), "\n";
+    }
+}
+```
+
 ## Connect to Instafind (OAuth)
 
 Instead of a key, a shop can connect with OAuth 2.1 and PKCE. Your module
@@ -243,7 +304,10 @@ Every failure of a request extends `Instafind\Sdk\Exception\InstafindException`:
 | Exception | When |
 |---|---|
 | `ApiException` | Instafind answered with an error. It has `status()`, `errorCode()` (the API's `error`, such as `index_locked`), `isRetryable()`, `retryAfter()` and `body()`. |
-| `IndexNotFoundException` | A 404 for an index this caller cannot reach (deleted, being deleted, not in the key's grant). It extends `ApiException`. |
+| `IndexNotFoundException` | A 404 for an index this caller cannot reach (deleted, being deleted, not in the key's grant, or of the other environment). It extends `ApiException`. |
+| `DevelopmentIndexLimitException` | The site has no room for another development name: `limit()`, `devNames()`, `existing()`. It extends `ApiException`. |
+| `SchemaChangedException` | A refresh of a development index found a field whose type changed on production: `differences()`. It extends `ApiException`. |
+| `ProductLimitReachedException` | A write would take a development index above its product limit: `limit()`, `stored()`. It extends `ApiException`. |
 | `TransportException` | No answer arrived: DNS, refused connection, TLS, timeout. |
 | `InvalidSchemaException` | An index schema breaks a rule of the API. Nothing was sent. |
 
@@ -275,6 +339,50 @@ $api = new IntegrationApi('https://platform.example', new StaticKey('ifk_test'),
 $api->key();
 $transport->lastRequest()->url(); // https://platform.example/api/integration/v1/key
 ```
+
+### Testing without Instafind
+
+`Instafind\Sdk\Testing\InMemoryInstafind` is a stateful stand-in for Instafind,
+for an application's test suite and CI: no network, no key, no index to set up.
+It keeps the indexes and products your code writes, and public search finds
+them.
+
+```php
+use Instafind\Sdk\PublicApi;
+use Instafind\Sdk\Search\SearchQuery;
+use Instafind\Sdk\Testing\InMemoryInstafind;
+
+$instafind = new InMemoryInstafind();
+$options = new ClientOptions(transport: $instafind);
+$api = new IntegrationApi('https://instafind.test', new StaticKey('ifd_test'), $options);
+$public = new PublicApi('https://instafind.test', $options);
+
+$index = $api->ensureDevelopmentIndex(InMemoryInstafind::WEBSITE_ID, 'test', 'el', $schema)->index();
+$api->upsertProducts($index->id(), [['id' => 'A1', 'title' => 'Red shoe', 'brand' => 'Asics']]);
+
+$public->search($index->id(), SearchQuery::text('shoe'))->total();                     // 1
+$public->search($index->id(), SearchQuery::text()->filter('brand', ['Nike']))->total(); // 0
+$instafind->documents($index->id());       // ['A1' => ['id' => 'A1', 'title' => 'Red shoe', 'brand' => 'Asics']]
+$instafind->indexId('test', 'el');         // the id, null before the ensure
+$instafind->requests();                    // every request, in order
+```
+
+It answers as Instafind answers a development key: the key, ensure, list,
+refresh and delete of development indexes, an index and its fields, product
+writes and deletes (one and bulk), stored products and their ids, and public
+search. Search matches the text as a case-insensitive substring of any text
+value and filters by exact value (or a range on numbers), with paging and
+sorting; it does no ranking, facets or merchandising. Any other route answers
+404 `route_not_supported`.
+
+- `new InMemoryInstafind(productLimit: 2, devNameLimit: 1)` makes the limits
+  small enough to test what your code does at them (`productLimit: null`
+  turns the product limit off; the default is Instafind's 20,000).
+- Without a production index, an ensure needs the schema, as against a real
+  site without one. `withProductionIndex('el', $schema)` gives the site one:
+  an ensure without a schema then copies its fields, and calling it again with
+  other fields lets you test a refresh.
+- Pass a `Clock` to control the dates it reports.
 
 ## Stability
 
