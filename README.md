@@ -202,14 +202,22 @@ $api->upsertProducts($index->id(), $products); // as on any index
   is the rule; `production`, `prod` and `live` are refused.
 - `$schema` is used only when the site has no production index in the
   language yet: the index is then built from it. With several production
-  indexes in the language, pass the one to copy as `$baseIndexId`.
+  indexes in the language (409 `ambiguous_production_index`, with the
+  `candidates` in the body), pass the one to copy as `$baseIndexId`; one that
+  is not an active production index of the site in that language answers 422
+  `invalid_base_index`.
+- The development calls need a development key: a production key gets
+  `WrongKeyEnvironmentException`. A development key does not see production
+  indexes at all (`IndexNotFoundException`), so it can never refresh from,
+  write to or delete one by mistake.
 - `ensureDevelopmentIndex()` is safe to repeat, and waits by itself while
   another request is creating the same index. If it still gives up
   (`index_being_created`), a creation abandoned by a failed request clears
-  after about two minutes; try again then.
+  after about two minutes; try again then. Instafind takes up to 30 ensures
+  a minute per site; the SDK waits out a 429 like any other.
 - `wasCreated()` can be `false` for an index the call did create, when its
   first answer was lost and the SDK's repeat found the index. Decide whether
-  to load products from `$index->development()->productCount() === 0`, not
+  to load products from `$index->development()?->productCount() === 0`, not
   from `wasCreated()`.
 - A site has room for 3 development names by default. A name that has an
   index may always add another language. At the limit,
@@ -316,6 +324,7 @@ Every failure of a request extends `Instafind\Sdk\Exception\InstafindException`:
 | `IndexNotFoundException` | A 404 for an index this caller cannot reach (deleted, being deleted, not in the key's grant, or of the other environment). It extends `ApiException`. |
 | `DevelopmentIndexLimitException` | The site has no room for another development name: `limit()`, `devNames()`, `existing()`. It extends `ApiException`. |
 | `SchemaChangedException` | A refresh of a development index found a field whose type changed on production: `differences()`. It extends `ApiException`. |
+| `WrongKeyEnvironmentException` | The operation needs the other kind of key (403 `wrong_key_environment`): development indexes need a development key, creating a production index or sending orders a production key. It extends `ApiException`. |
 | `ProductLimitReachedException` | A write would take a development index above its product limit: `limit()`, `stored()`. It extends `ApiException`. |
 | `TransportException` | No answer arrived: DNS, refused connection, TLS, timeout. |
 | `InvalidSchemaException` | An index schema breaks a rule of the API. Nothing was sent. |

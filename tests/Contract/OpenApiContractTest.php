@@ -52,23 +52,7 @@ final class OpenApiContractTest extends TestCase
      * Response fields the SDK reads that a schema does not list yet. The
      * backend sends them.
      */
-    private const UNDOCUMENTED_FIELDS = [
-        // Development indexes (backend spec 2026-12-11-development-indexes.md §4.1, §3.1).
-        'SearchIndexResource' => ['environment', 'development'],
-        'GET /api/integration/v1/key' => ['environment'],
-    ];
-
-    /**
-     * Operations the SDK calls that the document does not have yet, as
-     * "METHOD path". The backend's development indexes (spec §4) add them;
-     * refresh the document from the backend once its export has them.
-     */
-    private const UNDOCUMENTED_OPERATIONS = [
-        'PUT /api/integration/v1/websites/{website}/development-indexes/{devName}/{langcode}',
-        'GET /api/integration/v1/websites/{website}/development-indexes',
-        'POST /api/integration/v1/search-indices/{index}/refresh-settings',
-        'DELETE /api/integration/v1/search-indices/{index}',
-    ];
+    private const UNDOCUMENTED_FIELDS = [];
 
     /**
      * The fields sendEverything() filters on (`brand[]=`, `price[]=`). Field
@@ -85,6 +69,7 @@ final class OpenApiContractTest extends TestCase
         'StoredProduct' => ['product_uid', 'title', 'raw_data', 'processed_data', 'filtered', 'pending', 'updated_at'],
         'WebsiteResource' => ['id', 'slug', 'organization_id', 'name', 'domain', 'search_indices_count', 'created_at', 'updated_at'],
         'ContentSnippetPublicResource' => ['slug', 'name', 'content', 'placement', 'tags'],
+        'DevelopmentIndexEnsured' => ['data', 'created'],
     ];
 
     /** @var array<string, mixed> */
@@ -101,23 +86,13 @@ final class OpenApiContractTest extends TestCase
     {
         $operations = self::operations();
         $called = [];
-        foreach (self::UNDOCUMENTED_OPERATIONS as $key) {
-            self::assertArrayNotHasKey($key, $operations, "The document now has $key: remove it from UNDOCUMENTED_OPERATIONS.");
-        }
-        $undocumented = self::operationsOf(self::UNDOCUMENTED_OPERATIONS);
-        $calledUndocumented = [];
 
         foreach (self::sendEverything() as $request) {
             $parts = parse_url($request->url());
             self::assertIsArray($parts);
             $path = $parts['path'] ?? '';
             $operation = self::match($operations, $request->method(), $path);
-            if ($operation === null) {
-                $gap = self::match($undocumented, $request->method(), $path);
-                self::assertNotNull($gap, 'Not in the OpenAPI document: ' . $request->method() . ' ' . $path);
-                $calledUndocumented[$gap['key']] = true;
-                continue;
-            }
+            self::assertNotNull($operation, 'Not in the OpenAPI document: ' . $request->method() . ' ' . $path);
             $called[$operation['key']] = true;
 
             parse_str($parts['query'] ?? '', $query);
@@ -138,8 +113,6 @@ final class OpenApiContractTest extends TestCase
 
         $missing = array_diff(array_keys($operations), array_keys($called));
         self::assertSame([], array_values($missing), 'Operations of the document the SDK does not call.');
-        $missing = array_diff(self::UNDOCUMENTED_OPERATIONS, array_keys($calledUndocumented));
-        self::assertSame([], array_values($missing), 'UNDOCUMENTED_OPERATIONS the SDK does not call.');
     }
 
     public function testTheFieldsTheSdkReadsAreInTheSchemas(): void
@@ -164,13 +137,8 @@ final class OpenApiContractTest extends TestCase
     {
         $schema = self::dig(self::$document, 'paths', '/api/integration/v1/key', 'get', 'responses', '200', 'content', 'application/json', 'schema', 'properties', 'data', 'properties');
         self::assertIsArray($schema);
-        $gaps = self::gaps(self::UNDOCUMENTED_FIELDS, 'GET /api/integration/v1/key');
         foreach (['id', 'kind', 'name', 'prefix', 'client', 'connected_url', 'website', 'scopes', 'all_indexes', 'search_index_ids', 'environment', 'expires_at', 'created_at'] as $field) {
-            if (array_key_exists($field, $schema)) {
-                self::assertNotContains($field, $gaps, "The key response now documents $field: remove it from UNDOCUMENTED_FIELDS.");
-            } else {
-                self::assertContains($field, $gaps, "The key response has no field $field, which KeyInfo reads.");
-            }
+            self::assertArrayHasKey($field, $schema);
         }
     }
 
@@ -190,6 +158,35 @@ final class OpenApiContractTest extends TestCase
         self::assertSame('integer', self::dig($meta, 'limit', 'type'));
         self::assertSame('boolean', self::dig($meta, 'has_more', 'type'));
         self::assertSame(['string', 'null'], self::dig($meta, 'next_after', 'type'));
+    }
+
+    /**
+     * The development index objects read inline schemas: DevelopmentInfo,
+     * SettingsRefreshResult and the refusals' bodies.
+     */
+    public function testTheDevelopmentIndexSchemasHaveWhatTheSdkReads(): void
+    {
+        $schemas = [
+            'DevelopmentInfo' => [['components', 'schemas', 'SearchIndexResource', 'properties', 'development', 'properties'],
+                ['dev_name', 'base_index_id', 'setup', 'settings_copied_at', 'last_used_at', 'expires_at', 'product_count', 'product_limit']],
+            'SettingsRefreshResult' => [['paths', '/api/integration/v1/search-indices/{index}/refresh-settings', 'post', 'responses', '200', 'content', 'application/json', 'schema', 'properties'],
+                ['data', 'copied', 'fields_added', 'reindex_recommended']],
+            'SchemaDifference' => [['paths', '/api/integration/v1/search-indices/{index}/refresh-settings', 'post', 'responses', '409', 'content', 'application/json', 'schema', 'properties', 'differences', 'items', 'properties'],
+                ['field_id', 'production_type', 'development_type']],
+            'DevelopmentIndexLimitException' => [['paths', '/api/integration/v1/websites/{website}/development-indexes/{devName}/{langcode}', 'put', 'responses', '409', 'content', 'application/json', 'schema', 'properties'],
+                ['limit', 'dev_names', 'existing']],
+            'DevelopmentIndexSlot' => [['paths', '/api/integration/v1/websites/{website}/development-indexes/{devName}/{langcode}', 'put', 'responses', '409', 'content', 'application/json', 'schema', 'properties', 'existing', 'items', 'properties'],
+                ['dev_name', 'langcode', 'id', 'expires_at']],
+        ];
+        foreach ($schemas as $reader => [$path, $fields]) {
+            $properties = self::dig(self::$document, ...$path);
+            self::assertIsArray($properties, "The document has no schema for $reader.");
+            foreach ($fields as $field) {
+                self::assertArrayHasKey($field, $properties, "$reader reads $field, which the document does not have.");
+            }
+        }
+        $index = self::dig(self::$document, 'paths', '/api/integration/v1/search-indices/{index}', 'delete', 'responses', '202');
+        self::assertIsArray($index, 'DELETE search-indices/{index} does not answer 202.');
     }
 
     /**
@@ -312,24 +309,6 @@ final class OpenApiContractTest extends TestCase
                     'parameters' => $parameters,
                 ];
             }
-        }
-
-        return $out;
-    }
-
-    /**
-     * Operations given as "METHOD path", in the shape {@see self::operations()} returns.
-     *
-     * @param list<string> $keys
-     *
-     * @return array<string, array{key: string, method: string, regex: string, parameters: list<string>}>
-     */
-    private static function operationsOf(array $keys): array
-    {
-        $out = [];
-        foreach ($keys as $key) {
-            [$method, $path] = explode(' ', $key, 2);
-            $out[$key] = ['key' => $key, 'method' => $method, 'regex' => self::pathRegex($path), 'parameters' => []];
         }
 
         return $out;

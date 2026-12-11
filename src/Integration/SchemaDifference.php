@@ -25,15 +25,19 @@ final class SchemaDifference
     }
 
     /** The field's type on production. */
-    public function productionType(): string
+    public function productionType(): ?string
     {
-        return Data::string($this->raw, 'production_type');
+        return Data::stringOrNull($this->raw, 'production_type');
     }
 
-    /** The field's type on the development index. */
-    public function developmentType(): string
+    /**
+     * The field's type on the development index, null when the index lacks
+     * the field: production has its identifier or title under this field id,
+     * the index under another one.
+     */
+    public function developmentType(): ?string
     {
-        return Data::string($this->raw, 'development_type');
+        return Data::stringOrNull($this->raw, 'development_type');
     }
 
     /**

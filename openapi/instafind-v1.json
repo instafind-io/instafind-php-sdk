@@ -32,6 +32,7 @@
                                             "required": [
                                                 "id",
                                                 "kind",
+                                                "environment",
                                                 "name",
                                                 "prefix",
                                                 "client",
@@ -53,6 +54,14 @@
                                                     "enum": [
                                                         "key",
                                                         "connection"
+                                                    ]
+                                                },
+                                                "environment": {
+                                                    "description": "development: a development key (`ifd_…`), which reaches only the website's development indexes",
+                                                    "type": "string",
+                                                    "enum": [
+                                                        "production",
+                                                        "development"
                                                     ]
                                                 },
                                                 "name": {
@@ -159,6 +168,65 @@
             }
         },
         "/api/integration/v1/search-indices/{index}": {
+            "delete": {
+                "tags": [
+                    "Integration"
+                ],
+                "summary": "Delete a development index",
+                "description": "Stops the development index at once and purges it, products included, after `purge_in_seconds`. Its development name and language are free again at once. Development key only (`indexes:manage`): no key can delete a production index. Repeating it answers the same.",
+                "operationId": "deleteDevelopmentIndex",
+                "parameters": [
+                    {
+                        "name": "index",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Deletion started",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "required": [
+                                        "deleted",
+                                        "purge_in_seconds"
+                                    ],
+                                    "properties": {
+                                        "deleted": {
+                                            "type": "boolean",
+                                            "example": true
+                                        },
+                                        "purge_in_seconds": {
+                                            "type": "integer",
+                                            "example": 120
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "insufficient_scope (indexes:manage)"
+                    },
+                    "404": {
+                        "description": "not_found: no such development index for this key (a production index answers the same)"
+                    },
+                    "503": {
+                        "description": "development_indexes_disabled"
+                    }
+                },
+                "security": [
+                    {
+                        "apiKey": []
+                    }
+                ]
+            },
             "get": {
                 "tags": [
                     "Integration API"
@@ -653,7 +721,47 @@
                         "description": "index_not_ready (the physical index is missing), index_locked or write_conflict — all retryable, see Retry-After"
                     },
                     "422": {
-                        "description": "duplicate_product_ids — the same product id appears more than once; nothing was stored"
+                        "description": "duplicate_product_ids — the same product id appears more than once; or product_limit_reached — on a development index, the write would take it above its product limit (`limit`, `stored`). Nothing was stored in either case",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "required": [
+                                        "error",
+                                        "message"
+                                    ],
+                                    "properties": {
+                                        "error": {
+                                            "type": "string",
+                                            "enum": [
+                                                "duplicate_product_ids",
+                                                "product_limit_reached"
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "string"
+                                        },
+                                        "product_ids": {
+                                            "description": "duplicate_product_ids only",
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        "limit": {
+                                            "description": "product_limit_reached only",
+                                            "type": "integer",
+                                            "example": 20000
+                                        },
+                                        "stored": {
+                                            "description": "product_limit_reached only",
+                                            "type": "integer",
+                                            "example": 19950
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
                     },
                     "429": {
                         "description": "Rate limited"
@@ -715,11 +823,10 @@
                                         "items": {
                                             "oneOf": [
                                                 {
-                                                    "type": "string",
-                                                    "minLength": 1
+                                                    "type": "string"
                                                 },
                                                 {
-                                                    "description": "Taken as its decimal string",
+                                                    "description": "Taken as its decimal string. An id that is not a plain integer within 64 bits must be sent as a string",
                                                     "type": "integer"
                                                 }
                                             ]
@@ -739,7 +846,7 @@
                 },
                 "responses": {
                     "200": {
-                        "description": "Per-item results. `ok`: deleted and gone from search; `pending`: deleted durably, gone from search once the repair catches up; `error`: the id was not usable (`reason`)",
+                        "description": "Per-item results in request order. `ok`: deleted and gone from search; `pending`: deleted durably, gone from search once the repair catches up; `error`: the id was not usable (`reason`: empty after trimming, over 255 characters or 512 bytes, or holding a NUL), the rest of the batch was still deleted",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -758,7 +865,7 @@
                         "description": "index_not_api_sourced (a feed index: delete one product at a time), or index_not_ready, index_locked or write_conflict — retryable, see Retry-After"
                     },
                     "422": {
-                        "description": "Validation (1 to 500 ids, each a non-empty string or an integer), or duplicate_product_ids — the same id appears more than once; nothing was deleted"
+                        "description": "Validation (1 to 500 ids, each a string or an integer; a decimal number, a boolean, null, an array or an object refuses the whole request), or duplicate_product_ids — the same id appears more than once; nothing was deleted"
                     },
                     "429": {
                         "description": "Rate limited"
@@ -844,7 +951,31 @@
                         "description": "index_not_ready, index_locked or write_conflict — all retryable, see Retry-After"
                     },
                     "422": {
-                        "description": "invalid_product_id — empty, non-scalar, over 255 characters or over 512 bytes"
+                        "description": "The body is not a non-empty JSON object; or product_limit_reached — on a development index, a new product would take it above its product limit (`limit`, `stored`), nothing was stored. An unusable URL id is not a 422: it comes back in a 200 as one failed item (`reason: invalid_id: …`)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "error": {
+                                            "type": "string",
+                                            "example": "product_limit_reached"
+                                        },
+                                        "message": {
+                                            "type": "string"
+                                        },
+                                        "limit": {
+                                            "type": "integer",
+                                            "example": 20000
+                                        },
+                                        "stored": {
+                                            "type": "integer",
+                                            "example": 20000
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
                     },
                     "429": {
                         "description": "Rate limited"
@@ -911,13 +1042,171 @@
                         "description": "Index not ready or busy; retryable"
                     },
                     "422": {
-                        "description": "invalid_product_id — empty, over 255 characters or over 512 bytes"
+                        "description": "invalid_product_id — on an API-sourced index, the URL id is empty after trimming, over 255 characters or 512 bytes, or holds a NUL character"
                     },
                     "429": {
                         "description": "Rate limited"
                     },
                     "503": {
                         "description": "durable_storage_unavailable (API-sourced only), or backend_unavailable — the search backend failed or refused the delete (feed-sourced); retryable, see Retry-After"
+                    }
+                },
+                "security": [
+                    {
+                        "apiKey": []
+                    }
+                ]
+            }
+        },
+        "/api/integration/v1/search-indices/{index}/refresh-settings": {
+            "post": {
+                "tags": [
+                    "Integration"
+                ],
+                "summary": "Copy production's setup into a development index again",
+                "description": "Copies the setup again from the production index it came from (or the one `base_index_id` names, or the one chosen as at creation when that is gone), replacing what the development index held. Fields are merged: one production has and the index lacks is added, one only the index has is kept. A field whose type differs refuses the whole refresh with `schema_changed` and changes nothing: delete the index and create it again. `reindex_recommended` says stored products were shaped with settings that changed (preprocessors, price format, fields): write them again. Development key only (`indexes:manage`).",
+                "operationId": "refreshDevelopmentIndex",
+                "parameters": [
+                    {
+                        "name": "index",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "properties": {
+                                    "base_index_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "uuid"
+                                    }
+                                },
+                                "type": "object"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "Copied",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "required": [
+                                        "data",
+                                        "copied",
+                                        "fields_added",
+                                        "reindex_recommended"
+                                    ],
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/components/schemas/SearchIndexResource"
+                                        },
+                                        "copied": {
+                                            "description": "Rows copied per kind: merchandising_rules, campaigns, content_snippets, field_value_rewrites, hidden_search_phrases, filter_value_trees, preprocessors",
+                                            "type": "object",
+                                            "example": {
+                                                "merchandising_rules": 12,
+                                                "campaigns": 1,
+                                                "content_snippets": 2
+                                            },
+                                            "additionalProperties": {
+                                                "type": "integer"
+                                            }
+                                        },
+                                        "fields_added": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string"
+                                            },
+                                            "example": [
+                                                "color"
+                                            ]
+                                        },
+                                        "reindex_recommended": {
+                                            "type": "boolean"
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "insufficient_scope (indexes:manage)"
+                    },
+                    "404": {
+                        "description": "not_found: no such development index for this key (a production index answers the same)"
+                    },
+                    "409": {
+                        "description": "schema_changed (`differences`; nothing was changed), production_index_not_found, ambiguous_production_index, rebuild_in_progress or index_not_editable",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "required": [
+                                        "error",
+                                        "message"
+                                    ],
+                                    "properties": {
+                                        "error": {
+                                            "type": "string"
+                                        },
+                                        "message": {
+                                            "type": "string"
+                                        },
+                                        "differences": {
+                                            "description": "schema_changed only",
+                                            "type": "array",
+                                            "items": {
+                                                "required": [
+                                                    "field_id",
+                                                    "production_type",
+                                                    "development_type"
+                                                ],
+                                                "properties": {
+                                                    "field_id": {
+                                                        "type": "string",
+                                                        "example": "price"
+                                                    },
+                                                    "production_type": {
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ],
+                                                        "example": "price"
+                                                    },
+                                                    "development_type": {
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ],
+                                                        "example": "text"
+                                                    }
+                                                },
+                                                "type": "object"
+                                            }
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "invalid_base_index or base_index_has_no_identifier"
+                    },
+                    "503": {
+                        "description": "mapping_update_failed (retry) or development_indexes_disabled"
                     }
                 },
                 "security": [
@@ -1824,6 +2113,306 @@
                     },
                     "404": {
                         "description": "Website not found"
+                    }
+                },
+                "security": [
+                    {
+                        "apiKey": []
+                    }
+                ]
+            }
+        },
+        "/api/integration/v1/websites/{website}/development-indexes": {
+            "get": {
+                "tags": [
+                    "Integration"
+                ],
+                "summary": "List the website's development indexes",
+                "description": "Every development index of the website that is not being deleted, whichever developer made it. Development key only (`indexes:read`).",
+                "operationId": "listDevelopmentIndexes",
+                "parameters": [
+                    {
+                        "name": "website",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The development indexes",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "required": [
+                                        "data"
+                                    ],
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/components/schemas/SearchIndexResource"
+                                            }
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "insufficient_scope (indexes:read), or wrong_key_environment: a production key"
+                    },
+                    "404": {
+                        "description": "not_found: not the key's website"
+                    },
+                    "503": {
+                        "description": "development_indexes_disabled"
+                    }
+                },
+                "security": [
+                    {
+                        "apiKey": []
+                    }
+                ]
+            }
+        },
+        "/api/integration/v1/websites/{website}/development-indexes/{devName}/{langcode}": {
+            "put": {
+                "tags": [
+                    "Integration"
+                ],
+                "summary": "Find or create a development index",
+                "description": "Finds the development index for this development name and language, or creates it with the setup of the website's production index in the language (merchandising, campaigns, synonyms, filters, templates, widget settings, preprocessors; no products, no semantic search, product suggestions or image search). Idempotent: retry it after a timeout. Development key only (`indexes:manage`). The website may have development indexes for at most `limit` development names; a name it already has may always add a language. The base is the production index named by `base_index_id`, else the only API-sourced one in the language, else the only feed-sourced one. With none, `fields` creates the index from a schema with a new index's default setup.",
+                "operationId": "ensureDevelopmentIndex",
+                "parameters": [
+                    {
+                        "name": "website",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "devName",
+                        "in": "path",
+                        "description": "1 to 32 of a-z, 0-9 and -, starting with a letter or digit; not production, prod or live",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+                        },
+                        "example": "nikos"
+                    },
+                    {
+                        "name": "langcode",
+                        "in": "path",
+                        "description": "A supported index language",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        },
+                        "example": "el"
+                    }
+                ],
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "properties": {
+                                    "base_index_id": {
+                                        "description": "The production index to copy the setup from; needed only when several are in the language",
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "uuid"
+                                    },
+                                    "fields": {
+                                        "description": "Used only when the website has no production index in the language. The same rules as a new API index's schema: exactly one identifier field",
+                                        "type": "array",
+                                        "items": {
+                                            "required": [
+                                                "field_id",
+                                                "type"
+                                            ],
+                                            "properties": {
+                                                "field_id": {
+                                                    "type": "string",
+                                                    "example": "sku"
+                                                },
+                                                "type": {
+                                                    "type": "string",
+                                                    "example": "identifier"
+                                                },
+                                                "token": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "type": "object"
+                                        },
+                                        "maxItems": 200,
+                                        "minItems": 1
+                                    }
+                                },
+                                "type": "object"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "It existed",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DevelopmentIndexEnsured"
+                                }
+                            }
+                        }
+                    },
+                    "201": {
+                        "description": "Created",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DevelopmentIndexEnsured"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "insufficient_scope (indexes:manage), or wrong_key_environment: a production key"
+                    },
+                    "404": {
+                        "description": "not_found: not the key's website"
+                    },
+                    "409": {
+                        "description": "development_index_limit_reached (the website has indexes for `limit` development names already: `dev_names`, `existing`), index_being_created (another request is creating it; retry after Retry-After), ambiguous_production_index (send base_index_id: `candidates`), production_index_not_found (no production index in the language and no `fields`), or index_deleted_during_creation",
+                        "headers": {
+                            "Retry-After": {
+                                "description": "index_being_created only",
+                                "schema": {
+                                    "type": "integer"
+                                }
+                            }
+                        },
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "required": [
+                                        "error",
+                                        "message"
+                                    ],
+                                    "properties": {
+                                        "error": {
+                                            "type": "string",
+                                            "enum": [
+                                                "development_index_limit_reached",
+                                                "index_being_created",
+                                                "ambiguous_production_index",
+                                                "production_index_not_found",
+                                                "index_deleted_during_creation"
+                                            ]
+                                        },
+                                        "message": {
+                                            "type": "string"
+                                        },
+                                        "limit": {
+                                            "description": "development_index_limit_reached: the most development names a website may have",
+                                            "type": "integer",
+                                            "example": 3
+                                        },
+                                        "dev_names": {
+                                            "description": "development_index_limit_reached: the website's development names",
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string"
+                                            },
+                                            "example": [
+                                                "nikos",
+                                                "maria",
+                                                "staging"
+                                            ]
+                                        },
+                                        "existing": {
+                                            "description": "development_index_limit_reached: its development indexes",
+                                            "type": "array",
+                                            "items": {
+                                                "required": [
+                                                    "dev_name",
+                                                    "langcode",
+                                                    "id",
+                                                    "expires_at"
+                                                ],
+                                                "properties": {
+                                                    "dev_name": {
+                                                        "type": "string"
+                                                    },
+                                                    "langcode": {
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ]
+                                                    },
+                                                    "id": {
+                                                        "type": "string",
+                                                        "format": "uuid"
+                                                    },
+                                                    "expires_at": {
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ],
+                                                        "format": "date-time"
+                                                    }
+                                                },
+                                                "type": "object"
+                                            }
+                                        },
+                                        "candidates": {
+                                            "description": "ambiguous_production_index: the production indexes in the language",
+                                            "type": "array",
+                                            "items": {
+                                                "properties": {
+                                                    "id": {
+                                                        "type": "string",
+                                                        "format": "uuid"
+                                                    },
+                                                    "name": {
+                                                        "type": "string"
+                                                    },
+                                                    "source": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "feed",
+                                                            "api"
+                                                        ]
+                                                    }
+                                                },
+                                                "type": "object"
+                                            }
+                                        }
+                                    },
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation error (development name, language, fields), invalid_base_index (base_index_id is not an active production index of the website in the language), or base_index_has_no_identifier"
+                    },
+                    "503": {
+                        "description": "durable_storage_unavailable, index_creation_failed (nothing left behind; retry), or development_indexes_disabled. Carries Retry-After"
                     }
                 },
                 "security": [
@@ -3430,6 +4019,23 @@
                 },
                 "type": "object"
             },
+            "DevelopmentIndexEnsured": {
+                "required": [
+                    "data",
+                    "created"
+                ],
+                "properties": {
+                    "data": {
+                        "$ref": "#/components/schemas/SearchIndexResource",
+                        "description": "The answer of ensuring a development index: the index, and whether this call created it."
+                    },
+                    "created": {
+                        "description": "true when this call created it (201), false when it existed (200)",
+                        "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
             "ErrorResponse": {
                 "description": "Generic API error response with a short error message and optional human-readable explanation.",
                 "required": [
@@ -4141,6 +4747,8 @@
                     "name_override",
                     "source",
                     "lifecycle_state",
+                    "environment",
+                    "development",
                     "rebuild",
                     "index_name",
                     "langcode",
@@ -4187,6 +4795,86 @@
                             "creating",
                             "active",
                             "deleting"
+                        ]
+                    },
+                    "environment": {
+                        "description": "production: the shop's own index. development: a disposable index a development key created for local work or staging (docs/DEVELOPMENT_INDEXES.md)",
+                        "type": "string",
+                        "example": "production",
+                        "enum": [
+                            "production",
+                            "development"
+                        ]
+                    },
+                    "development": {
+                        "description": "A development index's details; null for a production index",
+                        "required": [
+                            "dev_name",
+                            "base_index_id",
+                            "setup",
+                            "settings_copied_at",
+                            "last_used_at",
+                            "expires_at",
+                            "product_count",
+                            "product_limit"
+                        ],
+                        "properties": {
+                            "dev_name": {
+                                "type": "string",
+                                "example": "nikos"
+                            },
+                            "base_index_id": {
+                                "description": "The production index the setup was copied from; null when the index was created from a schema or the production index was deleted since",
+                                "type": [
+                                    "string",
+                                    "null"
+                                ],
+                                "format": "uuid"
+                            },
+                            "setup": {
+                                "description": "production: copied from base_index_id. defaults: created from a schema, with a new index's default setup",
+                                "type": "string",
+                                "enum": [
+                                    "production",
+                                    "defaults"
+                                ]
+                            },
+                            "settings_copied_at": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ],
+                                "format": "date-time"
+                            },
+                            "last_used_at": {
+                                "description": "Last search or API call, at most an hour stale",
+                                "type": [
+                                    "string",
+                                    "null"
+                                ],
+                                "format": "date-time"
+                            },
+                            "expires_at": {
+                                "description": "Deleted at this time unless used before",
+                                "type": "string",
+                                "format": "date-time"
+                            },
+                            "product_count": {
+                                "description": "Stored products; null when the product store does not answer",
+                                "type": [
+                                    "integer",
+                                    "null"
+                                ],
+                                "example": 1250
+                            },
+                            "product_limit": {
+                                "type": "integer",
+                                "example": 20000
+                            }
+                        },
+                        "type": [
+                            "object",
+                            "null"
                         ]
                     },
                     "rebuild": {

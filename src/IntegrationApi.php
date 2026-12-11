@@ -11,6 +11,7 @@ use Instafind\Sdk\Exception\IndexNotFoundException;
 use Instafind\Sdk\Exception\InstafindException;
 use Instafind\Sdk\Exception\InvalidSchemaException;
 use Instafind\Sdk\Exception\SchemaChangedException;
+use Instafind\Sdk\Exception\WrongKeyEnvironmentException;
 use Instafind\Sdk\Http\ApiClient;
 use Instafind\Sdk\Http\Request;
 use Instafind\Sdk\Http\RetryPolicy;
@@ -407,11 +408,13 @@ final class IntegrationApi
      * while another request is creating the same index it waits (up to
      * {@see self::ENSURE_ATTEMPTS} tries, honouring Retry-After). A creation
      * abandoned by a crashed request clears after about two minutes.
+     * Instafind takes up to 30 ensures a minute per website; above that it
+     * answers 429, which the SDK repeats after Retry-After like any 429.
      *
      * {@see DevelopmentIndexResult::wasCreated()} can be false for an index
      * this call created, when the first answer was lost and the repeated
      * request found it. Decide whether to load products from
-     * `index()->development()->productCount() === 0`, not from wasCreated().
+     * `index()->development()?->productCount() === 0`, not from wasCreated().
      *
      * `$schema` is used only when the website has no production index in the
      * language: the index is then built from these fields. `$baseIndexId`
@@ -421,9 +424,11 @@ final class IntegrationApi
      * @throws \InvalidArgumentException on a development name the API would refuse
      * @throws InvalidSchemaException on a langcode Instafind has no analyser for
      * @throws DevelopmentIndexLimitException when the website has no place for another development name
-     * @throws ApiException `index_being_created` still after every try, `ambiguous_production_index`,
-     *         `production_index_not_found`, `base_index_has_no_identifier`, `wrong_key_environment`,
-     *         `development_indexes_disabled` …
+     * @throws WrongKeyEnvironmentException with a production key
+     * @throws ApiException `index_being_created` still after every try; `ambiguous_production_index`
+     *         (send `$baseIndexId`; `candidates` in the body); `production_index_not_found` (send `$schema`);
+     *         422 `invalid_base_index` (`$baseIndexId` is not an active production index of the website in
+     *         the language); 422 `base_index_has_no_identifier`; 503 `development_indexes_disabled` …
      * @throws InstafindException
      */
     public function ensureDevelopmentIndex(string $websiteId, string $devName, string $langcode, ?IndexSchema $schema = null, ?string $baseIndexId = null): DevelopmentIndexResult
@@ -469,6 +474,7 @@ final class IntegrationApi
      *
      * @return list<SearchIndex>
      *
+     * @throws WrongKeyEnvironmentException with a production key
      * @throws InstafindException
      */
     public function developmentIndexes(string $websiteId): array
@@ -489,8 +495,13 @@ final class IntegrationApi
      * that added fields, or when in doubt.
      *
      * @throws SchemaChangedException when a field's type changed on production and the index holds
-     *         products; nothing was changed: delete the index and ensure it again
-     * @throws IndexNotFoundException
+     *         products, or production has its identifier or title under another field id; nothing was
+     *         changed: delete the index and ensure it again
+     * @throws WrongKeyEnvironmentException with a production key on a production index
+     * @throws IndexNotFoundException for an index the key does not reach: with a development key,
+     *         every production index
+     * @throws ApiException 422 `invalid_base_index`, 409 `production_index_not_found`,
+     *         `ambiguous_production_index`, `rebuild_in_progress` …
      * @throws InstafindException
      */
     public function refreshDevelopmentIndex(string $indexId, ?string $baseIndexId = null): SettingsRefreshResult
@@ -503,11 +514,14 @@ final class IntegrationApi
     /**
      * Delete a development index and its products. Its place is free at once.
      * A production index cannot be deleted with a key: to a development key
-     * it does not exist ({@see IndexNotFoundException}). After a lost answer
+     * it does not exist ({@see IndexNotFoundException}), and a production key
+     * is refused ({@see WrongKeyEnvironmentException}). After a lost answer
      * the SDK repeats the request, so an {@see IndexNotFoundException} can
      * also mean the first one went through.
      *
-     * @throws IndexNotFoundException
+     * @throws WrongKeyEnvironmentException with a production key: no key deletes a production index
+     * @throws IndexNotFoundException for an index the key does not reach: with a development key,
+     *         every production index
      * @throws InstafindException
      */
     public function deleteDevelopmentIndex(string $indexId): void

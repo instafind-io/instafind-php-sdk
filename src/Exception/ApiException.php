@@ -17,7 +17,8 @@ use Instafind\Sdk\Http\Response;
  *
  * Some codes get their own subclass, with accessors for what the API sends
  * along: {@see IndexNotFoundException}, {@see DevelopmentIndexLimitException},
- * {@see SchemaChangedException}, {@see ProductLimitReachedException}.
+ * {@see SchemaChangedException}, {@see ProductLimitReachedException},
+ * {@see WrongKeyEnvironmentException}.
  */
 class ApiException extends InstafindException
 {
@@ -86,6 +87,7 @@ class ApiException extends InstafindException
         return match ($code) {
             'development_index_limit_reached' => new DevelopmentIndexLimitException($message, $status, $code, $retryAfter, $response->body()),
             'schema_changed' => new SchemaChangedException($message, $status, $code, $retryAfter, $response->body()),
+            'wrong_key_environment' => new WrongKeyEnvironmentException($message, $status, $code, $retryAfter, $response->body()),
             'product_limit_reached' => new ProductLimitReachedException($message, $status, $code, $retryAfter, $response->body()),
             default => new self($message, $status, $code, $retryAfter, $response->body()),
         };

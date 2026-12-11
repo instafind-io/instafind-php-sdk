@@ -12,6 +12,7 @@ use Instafind\Sdk\Exception\IndexNotFoundException;
 use Instafind\Sdk\Exception\InvalidSchemaException;
 use Instafind\Sdk\Exception\ProductLimitReachedException;
 use Instafind\Sdk\Exception\SchemaChangedException;
+use Instafind\Sdk\Exception\WrongKeyEnvironmentException;
 use Instafind\Sdk\Integration\DevelopmentInfo;
 use Instafind\Sdk\IntegrationApi;
 use Instafind\Sdk\Schema\FieldType;
@@ -301,6 +302,75 @@ final class DevelopmentIndexesTest extends TestCase
             self::assertSame('size', $difference->productionType());
             self::assertSame('attribute', $difference->developmentType());
             self::assertSame('size', $difference->raw()['field_id']);
+        }
+    }
+
+    public function testAProductionKeyIsRefusedOnEveryDevelopmentRoute(): void
+    {
+        $refusal = ['error' => 'wrong_key_environment', 'message' => 'This operation needs a development key.'];
+        $this->transport->queueJson(403, $refusal)->queueJson(403, $refusal)->queueJson(403, $refusal)->queueJson(403, $refusal);
+
+        $calls = [
+            fn() => $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el'),
+            fn() => $this->api->developmentIndexes(self::WEBSITE),
+            fn() => $this->api->refreshDevelopmentIndex(self::INDEX),
+            fn() => $this->api->deleteDevelopmentIndex(self::INDEX),
+        ];
+        foreach ($calls as $call) {
+            try {
+                $call();
+                self::fail('No exception');
+            } catch (WrongKeyEnvironmentException $e) {
+                self::assertSame(403, $e->status());
+                self::assertSame('wrong_key_environment', $e->errorCode());
+                self::assertSame('This operation needs a development key.', $e->getMessage());
+                self::assertFalse($e->isRetryable());
+            }
+        }
+        self::assertCount(4, $this->transport->requests());
+    }
+
+    public function testABaseThatIsNotAProductionIndexOfTheLanguage(): void
+    {
+        $this->transport->queueJson(422, ['error' => 'invalid_base_index', 'message' => "base_index_id must name one of the website's active production indexes in the requested language."]);
+
+        try {
+            $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el', null, 'not-production');
+            self::fail('No exception');
+        } catch (ApiException $e) {
+            self::assertSame('invalid_base_index', $e->errorCode());
+            self::assertStringStartsWith('base_index_id must name', $e->getMessage());
+        }
+    }
+
+    public function testADifferenceOfAFieldTheIndexLacks(): void
+    {
+        $this->transport->queueJson(409, [
+            'error' => 'schema_changed', 'message' => 'Changed.',
+            'differences' => [['field_id' => 'code', 'production_type' => 'identifier', 'development_type' => null]],
+        ]);
+
+        try {
+            $this->api->refreshDevelopmentIndex(self::INDEX);
+            self::fail('No exception');
+        } catch (SchemaChangedException $e) {
+            self::assertSame('identifier', $e->differences()[0]->productionType());
+            self::assertNull($e->differences()[0]->developmentType());
+        }
+    }
+
+    public function testUnknownCountsAndLanguagesAreNull(): void
+    {
+        $this->transport
+            ->queueJson(200, ['data' => self::devIndex(['development' => ['dev_name' => 'nikos', 'product_count' => null, 'product_limit' => 20000]])])
+            ->queueJson(409, ['error' => 'development_index_limit_reached', 'limit' => 3, 'existing' => [['dev_name' => 'nikos', 'langcode' => null, 'id' => 'i1', 'expires_at' => null]]]);
+
+        self::assertNull($this->api->index(self::INDEX)->development()?->productCount());
+        try {
+            $this->api->ensureDevelopmentIndex(self::WEBSITE, 'maria', 'el');
+            self::fail('No exception');
+        } catch (DevelopmentIndexLimitException $e) {
+            self::assertNull($e->existing()[0]->langcode());
         }
     }
 

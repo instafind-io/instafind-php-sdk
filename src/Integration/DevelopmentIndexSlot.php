@@ -29,9 +29,9 @@ final class DevelopmentIndexSlot
         return Data::string($this->raw, 'dev_name');
     }
 
-    public function langcode(): string
+    public function langcode(): ?string
     {
-        return Data::string($this->raw, 'langcode');
+        return Data::stringOrNull($this->raw, 'langcode');
     }
 
     public function expiresAt(): ?\DateTimeImmutable

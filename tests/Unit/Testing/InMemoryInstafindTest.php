@@ -374,6 +374,67 @@ final class InMemoryInstafindTest extends TestCase
         self::assertSame('a_b', $dotted->ignoredFilters()[0]->param());
     }
 
+    public function testABaseThatIsNotProductionIsAnInvalidBaseIndex(): void
+    {
+        $this->instafind->withProductionIndex('el', $this->schema);
+
+        try {
+            $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el', null, 'not-production');
+            self::fail('No exception');
+        } catch (ApiException $e) {
+            self::assertSame(422, $e->status());
+            self::assertSame('invalid_base_index', $e->errorCode());
+        }
+    }
+
+    public function testAProductionIndexIsNotThereForTheDevelopmentKey(): void
+    {
+        $this->instafind->withProductionIndex('el', $this->schema);
+        $productionId = $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el')->index()->development()?->baseIndexId();
+        self::assertNotNull($productionId);
+
+        foreach ([fn() => $this->api->refreshDevelopmentIndex($productionId), fn() => $this->api->deleteDevelopmentIndex($productionId), fn() => $this->api->index($productionId)] as $call) {
+            try {
+                $call();
+                self::fail('No exception');
+            } catch (IndexNotFoundException $e) {
+                self::assertSame(404, $e->status());
+            }
+        }
+    }
+
+    public function testRefreshRefusesAnIdentifierUnderAnotherFieldId(): void
+    {
+        $this->instafind->withProductionIndex('el', IndexSchema::fromFields(['code' => FieldType::Identifier, 'title' => FieldType::Title]));
+        $id = $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el')->index()->id();
+        $this->instafind->withProductionIndex('el', IndexSchema::fromFields(['sku' => FieldType::Identifier, 'title' => FieldType::Title]));
+
+        try {
+            $this->api->refreshDevelopmentIndex($id);
+            self::fail('No exception');
+        } catch (SchemaChangedException $e) {
+            // Even without products: an index has one identifier.
+            self::assertSame('sku', $e->differences()[0]->fieldId());
+            self::assertSame('identifier', $e->differences()[0]->productionType());
+            self::assertNull($e->differences()[0]->developmentType());
+        }
+        self::assertSame(['code', 'title'], array_map(static fn($f): string => $f->fieldId(), $this->api->fieldDefinitions($id)));
+    }
+
+    public function testADuplicateIdRefusesTheWholeWrite(): void
+    {
+        $id = $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el', $this->schema)->index()->id();
+
+        try {
+            $this->api->upsertProducts($id, [['sku' => '1'], ['sku' => '2'], ['sku' => ' 1']]);
+            self::fail('No exception');
+        } catch (ApiException $e) {
+            self::assertSame(422, $e->status());
+            self::assertSame('duplicate_product_ids', $e->errorCode());
+        }
+        self::assertSame([], $this->instafind->documents($id));
+    }
+
     public function testUnknownRoutesAnswer404(): void
     {
         $id = $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el', $this->schema)->index()->id();

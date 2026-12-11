@@ -41,7 +41,8 @@ use Instafind\Sdk\Transport\Transport;
  *
  * Without {@see self::withProductionIndex()} the website has no production
  * index, so an ensure needs the schema, as against a real website without
- * one. The credential is not checked.
+ * one. The credential is not checked. Production indexes are not reachable,
+ * as to a real development key: their ids answer 404.
  */
 final class InMemoryInstafind implements Transport
 {
@@ -297,7 +298,7 @@ final class InMemoryInstafind implements Transport
         $baseId = is_string($body['base_index_id'] ?? null) ? $body['base_index_id'] : null;
         $production = $this->production[$langcode] ?? null;
         if ($baseId !== null && ($production === null || $production['id'] !== $baseId)) {
-            return self::validation('base_index_id', 'The base index is not a production index of the website in this language.');
+            return self::error(422, 'invalid_base_index', 'base_index_id must name one of the website\'s active production indexes in the requested language.');
         }
         if ($production !== null) {
             $fields = $production['fields'];
@@ -332,7 +333,7 @@ final class InMemoryInstafind implements Transport
         }
         $baseId = is_string($body['base_index_id'] ?? null) ? $body['base_index_id'] : null;
         if ($baseId !== null && $baseId !== $production['id']) {
-            return self::validation('base_index_id', 'The base index is not a production index of the website in this language.');
+            return self::error(422, 'invalid_base_index', 'base_index_id must name one of the website\'s active production indexes in the requested language.');
         }
 
         $added = [];
@@ -341,6 +342,14 @@ final class InMemoryInstafind implements Transport
         foreach ($production['fields'] as $field) {
             $own = $index->fields[$field['field_id']] ?? null;
             if ($own === null) {
+                if (in_array($field['type'], [FieldType::Identifier->value, FieldType::Title->value], true)
+                    && in_array($field['type'], array_column($index->fields, 'type'), true)) {
+                    // An index has one identifier and one title: production has
+                    // it under another field id. Only recreating resolves that.
+                    return self::json(409, ['error' => 'schema_changed', 'message' => 'Production has its ' . $field['type'] . ' under another field id; delete the development index and create it again.', 'differences' => [
+                        ['field_id' => $field['field_id'], 'production_type' => $field['type'], 'development_type' => null],
+                    ]]);
+                }
                 $added[] = $field['field_id'];
             } elseif ($own['type'] !== $field['type']) {
                 $changed[] = $field['field_id'];
@@ -408,6 +417,7 @@ final class InMemoryInstafind implements Transport
         $identifier = $this->identifier($id);
         $results = [];
         $writes = [];
+        $seen = [];
         foreach ($products as $product) {
             $uid = is_array($product) ? $product[$identifier] ?? null : null;
             $uid = is_string($uid) || is_int($uid) ? trim((string) $uid) : '';
@@ -415,6 +425,11 @@ final class InMemoryInstafind implements Transport
                 $results[] = ['id' => $uid, 'status' => 'error', 'reason' => "The product has no $identifier."];
                 continue;
             }
+            if (isset($seen[$uid])) {
+                // Nothing is stored, as Instafind refuses the whole request.
+                return self::json(422, ['error' => 'duplicate_product_ids', 'message' => "The product id $uid appears more than once."]);
+            }
+            $seen[$uid] = true;
             $undeclared = null;
             foreach (array_keys($product) as $field) {
                 if ((string) $field !== $identifier && !isset($this->indexes[$id]->fields[(string) $field])) {

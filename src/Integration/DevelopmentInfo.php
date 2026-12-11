@@ -61,9 +61,10 @@ final class DevelopmentInfo
         return Data::date($this->raw, 'expires_at');
     }
 
-    public function productCount(): int
+    /** The stored products, null when Instafind's product store did not answer. */
+    public function productCount(): ?int
     {
-        return Data::int($this->raw, 'product_count');
+        return Data::intOrNull($this->raw, 'product_count');
     }
 
     /** The most products it may hold, null for no limit; a write above it is refused whole. */
