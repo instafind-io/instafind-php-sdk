@@ -389,7 +389,7 @@ sorting; it does no ranking, facets or merchandising. Any other route answers
   makes them small enough to test what your code does at them; `null` turns
   one off.
 - As Instafind, it rejects a product with a field the index does not declare
-  (`unknown_field: …` inside the 200).
+  (`unknown_field: <the first such field>` inside the 200).
 - Without a production index, an ensure needs the schema, as against a real
   site without one. `withProductionIndex('el', $schema)` gives the site one:
   an ensure without a schema then copies its fields, and calling it again with

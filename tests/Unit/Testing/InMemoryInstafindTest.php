@@ -327,7 +327,7 @@ final class InMemoryInstafindTest extends TestCase
         self::assertSame(1, $write->successful());
         self::assertSame(1, $write->failed());
         self::assertSame('2', $write->errors()[0]->id());
-        self::assertSame('unknown_field: colour, size', $write->errors()[0]->reason());
+        self::assertSame('unknown_field: colour', $write->errors()[0]->reason());
         self::assertSame(['1'], array_map('strval', array_keys($this->instafind->documents($id))));
 
         $single = $this->api->upsertProduct($id, '3', ['colour' => 'red']);
@@ -353,7 +353,7 @@ final class InMemoryInstafindTest extends TestCase
         self::assertCount(5, $this->api->developmentIndexes(self::WEBSITE));
     }
 
-    public function testSearchKeepsFieldNamesAsSentAndIgnoresReservedParameters(): void
+    public function testSearchReadsParametersAsTheApiDoes(): void
     {
         $schema = IndexSchema::fromFields(['sku' => FieldType::Identifier, 'title' => FieldType::Title, 'a-b' => FieldType::Attribute, 'name' => FieldType::Attribute]);
         $id = $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el', $schema)->index()->id();
@@ -361,15 +361,17 @@ final class InMemoryInstafindTest extends TestCase
 
         self::assertSame(['2'], self::ids($this->public->search($id, SearchQuery::text()->filter('a-b', ['y']))));
 
-        // `name`, `fill` … are the API's own parameters, never field filters.
-        $reserved = $this->public->search($id, SearchQuery::text()->param('name', 'one')->param('fill', 'x')->param('picks_ignore', ['1']));
+        // `name` filters like any declared field; the reserved names never do.
+        $named = $this->public->search($id, SearchQuery::text()->param('name', 'one'));
+        self::assertSame(['1'], self::ids($named));
+        $reserved = $this->public->search($id, SearchQuery::text()->param('strict', '0')->param('category_matches', 2));
         self::assertSame(2, $reserved->total());
         self::assertSame([], $reserved->ignoredFilters());
 
-        // A dotted name stays dotted (parse_str() would make it `a_b`), so it is an unknown field.
+        // As in PHP's request parsing, a dot in a top-level name becomes `_`.
         $dotted = $this->public->search($id, SearchQuery::text()->param('a.b', ['y']));
         self::assertSame(2, $dotted->total());
-        self::assertSame('a.b', $dotted->ignoredFilters()[0]->param());
+        self::assertSame('a_b', $dotted->ignoredFilters()[0]->param());
     }
 
     public function testUnknownRoutesAnswer404(): void

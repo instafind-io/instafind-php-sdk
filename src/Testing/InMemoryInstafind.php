@@ -10,7 +10,6 @@ use Instafind\Sdk\IntegrationApi;
 use Instafind\Sdk\PublicApi;
 use Instafind\Sdk\Schema\FieldType;
 use Instafind\Sdk\Schema\IndexSchema;
-use Instafind\Sdk\Search\SearchQuery;
 use Instafind\Sdk\Support\Clock;
 use Instafind\Sdk\Support\SystemClock;
 use Instafind\Sdk\Transport\Transport;
@@ -52,6 +51,12 @@ final class InMemoryInstafind implements Transport
     private const DEFAULT_LIMIT = 7;
 
     private const IDLE_DAYS = 30;
+
+    /** The search parameters that are never field filters: the backend's SearchFilterRequest::RESERVED. */
+    private const RESERVED_SEARCH_PARAMS = [
+        'id', 'q', 'context', 'limit', 'page', 'sort', 'order',
+        'facet_size', 'facets', 'facet_sort', 'strict', 'browse', 'merchandising', 'highlight', 'ignore_detected', 'category_matches',
+    ];
 
     private readonly Clock $clock;
 
@@ -158,7 +163,9 @@ final class InMemoryInstafind implements Transport
     {
         $parts = parse_url($request->url());
         $path = rtrim(is_array($parts) ? ($parts['path'] ?? '') : '', '/');
-        $query = self::parseQuery(is_array($parts) ? ($parts['query'] ?? '') : '');
+        // As the API reads it through PHP: dots and spaces in a top-level name become `_`.
+        $query = [];
+        parse_str(is_array($parts) ? ($parts['query'] ?? '') : '', $query);
         $body = null;
         if ($request->body() !== null && $request->body() !== '') {
             $decoded = json_decode($request->body(), true);
@@ -408,13 +415,16 @@ final class InMemoryInstafind implements Transport
                 $results[] = ['id' => $uid, 'status' => 'error', 'reason' => "The product has no $identifier."];
                 continue;
             }
-            $undeclared = array_values(array_filter(
-                array_map('strval', array_keys($product)),
-                fn(string $field): bool => $field !== $identifier && !isset($this->indexes[$id]->fields[$field]),
-            ));
-            if ($undeclared !== []) {
-                // As Instafind: the product is rejected inside the 200.
-                $results[] = ['id' => $uid, 'status' => 'error', 'reason' => 'unknown_field: ' . implode(', ', $undeclared)];
+            $undeclared = null;
+            foreach (array_keys($product) as $field) {
+                if ((string) $field !== $identifier && !isset($this->indexes[$id]->fields[(string) $field])) {
+                    $undeclared = (string) $field;
+                    break;
+                }
+            }
+            if ($undeclared !== null) {
+                // As Instafind: the product is rejected inside the 200, naming the first such field.
+                $results[] = ['id' => $uid, 'status' => 'error', 'reason' => 'unknown_field: ' . $undeclared];
                 continue;
             }
             /** @var array<string, mixed> $product */
@@ -540,7 +550,7 @@ final class InMemoryInstafind implements Transport
         $ignored = [];
         foreach ($query as $name => $values) {
             $name = (string) $name;
-            if (in_array($name, SearchQuery::RESERVED, true)) {
+            if (in_array($name, self::RESERVED_SEARCH_PARAMS, true)) {
                 continue;
             }
             if (!isset($this->indexes[$id]->fields[$name])) {
@@ -753,40 +763,6 @@ final class InMemoryInstafind implements Transport
     private function unsupported(Request $request): Response
     {
         return self::error(404, 'route_not_supported', 'InMemoryInstafind does not answer ' . $request->method() . ' ' . $request->url() . '.');
-    }
-
-    /**
-     * The query string as the API reads it (`key[]=` lists, `key[sub]=`
-     * maps), keeping names as sent: parse_str() would turn dots and spaces
-     * in a field name into underscores.
-     *
-     * @return array<string, mixed>
-     */
-    private static function parseQuery(string $queryString): array
-    {
-        $query = [];
-        foreach (explode('&', $queryString) as $pair) {
-            if ($pair === '') {
-                continue;
-            }
-            [$name, $value] = array_pad(explode('=', $pair, 2), 2, '');
-            $name = urldecode($name);
-            $value = urldecode($value);
-            if (preg_match('/^(.+?)\[([^\]]*)\]$/', $name, $m) === 1) {
-                $list = $query[$m[1]] ?? [];
-                $list = is_array($list) ? $list : [];
-                if ($m[2] === '') {
-                    $list[] = $value;
-                } else {
-                    $list[$m[2]] = $value;
-                }
-                $query[$m[1]] = $list;
-            } else {
-                $query[$name] = $value;
-            }
-        }
-
-        return $query;
     }
 
     /**
