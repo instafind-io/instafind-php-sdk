@@ -64,11 +64,12 @@ final class OpenApiContractTest extends TestCase
     private const FIELDS_READ = [
         'PublicSearchResponse' => ['results', 'banners', 'detected', 'merchandising', 'redirect', 'related', 'query_used', 'category_matches', 'applied', 'reason'],
         'ProductWriteResult' => ['successful', 'filtered', 'pending', 'failed', 'results', 'meta'],
-        'SearchIndexResource' => ['id', 'name', 'name_override', 'source', 'lifecycle_state', 'rebuild', 'langcode', 'status', 'field_definitions', 'created_at', 'updated_at'],
+        'SearchIndexResource' => ['id', 'name', 'name_override', 'source', 'lifecycle_state', 'rebuild', 'langcode', 'status', 'field_definitions', 'environment', 'development', 'created_at', 'updated_at'],
         'FieldDefinitionResource' => ['field_id', 'original_key', 'type', 'type_label', 'type_group', 'token', 'is_custom', 'split_delimiter', 'rebuild_pending', 'sample_values'],
         'StoredProduct' => ['product_uid', 'title', 'raw_data', 'processed_data', 'filtered', 'pending', 'updated_at'],
         'WebsiteResource' => ['id', 'slug', 'organization_id', 'name', 'domain', 'search_indices_count', 'created_at', 'updated_at'],
         'ContentSnippetPublicResource' => ['slug', 'name', 'content', 'placement', 'tags'],
+        'DevelopmentIndexEnsured' => ['data', 'created'],
     ];
 
     /** @var array<string, mixed> */
@@ -136,7 +137,7 @@ final class OpenApiContractTest extends TestCase
     {
         $schema = self::dig(self::$document, 'paths', '/api/integration/v1/key', 'get', 'responses', '200', 'content', 'application/json', 'schema', 'properties', 'data', 'properties');
         self::assertIsArray($schema);
-        foreach (['id', 'kind', 'name', 'prefix', 'client', 'connected_url', 'website', 'scopes', 'all_indexes', 'search_index_ids', 'expires_at', 'created_at'] as $field) {
+        foreach (['id', 'kind', 'name', 'prefix', 'client', 'connected_url', 'website', 'scopes', 'all_indexes', 'search_index_ids', 'environment', 'expires_at', 'created_at'] as $field) {
             self::assertArrayHasKey($field, $schema);
         }
     }
@@ -157,6 +158,39 @@ final class OpenApiContractTest extends TestCase
         self::assertSame('integer', self::dig($meta, 'limit', 'type'));
         self::assertSame('boolean', self::dig($meta, 'has_more', 'type'));
         self::assertSame(['string', 'null'], self::dig($meta, 'next_after', 'type'));
+    }
+
+    /**
+     * The development index objects read inline schemas: DevelopmentInfo,
+     * SettingsRefreshResult and the refusals' bodies.
+     */
+    public function testTheDevelopmentIndexSchemasHaveWhatTheSdkReads(): void
+    {
+        $schemas = [
+            'DevelopmentInfo' => [['components', 'schemas', 'SearchIndexResource', 'properties', 'development', 'properties'],
+                ['dev_name', 'base_index_id', 'setup', 'settings_copied_at', 'last_used_at', 'expires_at', 'product_count', 'product_limit']],
+            'SettingsRefreshResult' => [['paths', '/api/integration/v1/search-indices/{index}/refresh-settings', 'post', 'responses', '200', 'content', 'application/json', 'schema', 'properties'],
+                ['data', 'copied', 'fields_added', 'reindex_recommended']],
+            'SchemaDifference' => [['paths', '/api/integration/v1/search-indices/{index}/refresh-settings', 'post', 'responses', '409', 'content', 'application/json', 'schema', 'properties', 'differences', 'items', 'properties'],
+                ['field_id', 'production_type', 'development_type']],
+            'SchemaChangedException' => [['paths', '/api/integration/v1/search-indices/{index}/refresh-settings', 'post', 'responses', '409', 'content', 'application/json', 'schema', 'properties'],
+                ['differences', 'fields_added']],
+            'MappingUpdateFailedException' => [['paths', '/api/integration/v1/search-indices/{index}/refresh-settings', 'post', 'responses', '503', 'content', 'application/json', 'schema', 'properties'],
+                ['field_id', 'fields_added']],
+            'DevelopmentIndexLimitException' => [['paths', '/api/integration/v1/websites/{website}/development-indexes/{devName}/{langcode}', 'put', 'responses', '409', 'content', 'application/json', 'schema', 'properties'],
+                ['limit', 'dev_names', 'existing']],
+            'DevelopmentIndexSlot' => [['paths', '/api/integration/v1/websites/{website}/development-indexes/{devName}/{langcode}', 'put', 'responses', '409', 'content', 'application/json', 'schema', 'properties', 'existing', 'items', 'properties'],
+                ['dev_name', 'langcode', 'id', 'expires_at']],
+        ];
+        foreach ($schemas as $reader => [$path, $fields]) {
+            $properties = self::dig(self::$document, ...$path);
+            self::assertIsArray($properties, "The document has no schema for $reader.");
+            foreach ($fields as $field) {
+                self::assertArrayHasKey($field, $properties, "$reader reads $field, which the document does not have.");
+            }
+        }
+        $index = self::dig(self::$document, 'paths', '/api/integration/v1/search-indices/{index}', 'delete', 'responses', '202');
+        self::assertIsArray($index, 'DELETE search-indices/{index} does not answer 202.');
     }
 
     /**
@@ -241,6 +275,10 @@ final class OpenApiContractTest extends TestCase
         $integration->upsertProduct($index, '1', ['id' => '1'], RefreshMode::Immediate);
         $integration->deleteProduct($index, '1');
         $integration->deleteProducts($index, ['1'], RefreshMode::WaitFor);
+        $integration->ensureDevelopmentIndex($website, 'nikos', 'el', IndexSchema::fromFields(['id' => FieldType::Identifier]), $index);
+        $integration->developmentIndexes($website);
+        $integration->refreshDevelopmentIndex($index, $index);
+        $integration->deleteDevelopmentIndex($index);
 
         return $transport->requests();
     }
@@ -271,13 +309,18 @@ final class OpenApiContractTest extends TestCase
                 $out[$key] = [
                     'key' => $key,
                     'method' => strtoupper($method),
-                    'regex' => '#^' . preg_replace('#\\\\\{[^/]+\\\\\}#', '[^/]+', preg_quote((string) $path, '#')) . '$#',
+                    'regex' => self::pathRegex((string) $path),
                     'parameters' => $parameters,
                 ];
             }
         }
 
         return $out;
+    }
+
+    private static function pathRegex(string $path): string
+    {
+        return '#^' . preg_replace('#\\\\\{[^/]+\\\\\}#', '[^/]+', preg_quote($path, '#')) . '$#';
     }
 
     /**

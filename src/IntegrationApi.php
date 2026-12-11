@@ -6,9 +6,13 @@ namespace Instafind\Sdk;
 
 use Instafind\Sdk\Auth\Credential;
 use Instafind\Sdk\Exception\ApiException;
+use Instafind\Sdk\Exception\DevelopmentIndexLimitException;
 use Instafind\Sdk\Exception\IndexNotFoundException;
 use Instafind\Sdk\Exception\InstafindException;
 use Instafind\Sdk\Exception\InvalidSchemaException;
+use Instafind\Sdk\Exception\MappingUpdateFailedException;
+use Instafind\Sdk\Exception\SchemaChangedException;
+use Instafind\Sdk\Exception\WrongKeyEnvironmentException;
 use Instafind\Sdk\Http\ApiClient;
 use Instafind\Sdk\Http\Request;
 use Instafind\Sdk\Http\RetryPolicy;
@@ -19,6 +23,7 @@ use Instafind\Sdk\Integration\Analytics;
 use Instafind\Sdk\Integration\BulkWriteResult;
 use Instafind\Sdk\Integration\DefaultFiltersResult;
 use Instafind\Sdk\Integration\DefaultTemplateResult;
+use Instafind\Sdk\Integration\DevelopmentIndexResult;
 use Instafind\Sdk\Integration\FieldDefinition;
 use Instafind\Sdk\Integration\IndexSummary;
 use Instafind\Sdk\Integration\KeyInfo;
@@ -26,6 +31,7 @@ use Instafind\Sdk\Integration\OrdersResult;
 use Instafind\Sdk\Integration\RefreshMode;
 use Instafind\Sdk\Integration\SearchBehaviors;
 use Instafind\Sdk\Integration\SearchIndex;
+use Instafind\Sdk\Integration\SettingsRefreshResult;
 use Instafind\Sdk\Integration\StoredProduct;
 use Instafind\Sdk\Integration\StoredProductId;
 use Instafind\Sdk\Integration\StoredProductIdsPage;
@@ -34,6 +40,7 @@ use Instafind\Sdk\Integration\Website;
 use Instafind\Sdk\Schema\FieldType;
 use Instafind\Sdk\Schema\IndexSchema;
 use Instafind\Sdk\Support\Data;
+use Instafind\Sdk\Support\Sleeper;
 
 /**
  * Instafind's integration API (`/api/integration/v1`): indexes, their
@@ -62,19 +69,43 @@ final class IntegrationApi
     /** The most ids one page of {@see self::storedProductIds()} holds. */
     public const MAX_ID_PAGE = 5000;
 
+    /**
+     * What a development name may be: lower-case letters, digits and hyphens,
+     * up to 32, starting with a letter or digit. `production`, `prod` and
+     * `live` are refused.
+     */
+    public const DEV_NAME_PATTERN = '/^[a-z0-9][a-z0-9-]{0,31}\z/';
+
+    /** How often {@see self::ensureDevelopmentIndex()} asks while another request creates the index. */
+    public const ENSURE_ATTEMPTS = 12;
+
+    private const RESERVED_DEV_NAMES = ['production', 'prod', 'live'];
+
+    /** Seconds between ensures when the answer has no Retry-After. */
+    private const ENSURE_DELAY = 5;
+
+    /** The longest Retry-After an ensure waits out. */
+    private const ENSURE_MAX_DELAY = 30;
+
     private readonly ApiClient $api;
+
+    private readonly Sleeper $sleeper;
+
+    private readonly RetryPolicy $retryPolicy;
 
     public function __construct(string $baseUrl, Credential $credential, ?ClientOptions $options = null)
     {
         $options ??= new ClientOptions();
+        $this->sleeper = $options->sleeper();
+        $this->retryPolicy = $options->retryPolicy(new RetryPolicy());
         $this->api = new ApiClient(
             $baseUrl,
             $options->transport(),
             $options->userAgent(),
-            $options->retryPolicy(new RetryPolicy()),
+            $this->retryPolicy,
             $options->timeout(self::DEFAULT_TIMEOUT),
             $credential,
-            $options->sleeper(),
+            $this->sleeper,
         );
     }
 
@@ -370,6 +401,176 @@ final class IntegrationApi
         return $this->storedProducts($indexId, 1, 1)->total();
     }
 
+    // ---------------------------------------------------- development indexes
+
+    /**
+     * Find or create the development index of a development name in one
+     * language, with a development key (`ifd_…`). A new index gets the setup
+     * of the website's production index in that language (fields, synonyms,
+     * rules, campaigns, widget), never its products. Safe to repeat: the
+     * identity is in the URL, so the SDK repeats it after a lost answer, and
+     * while another request is creating the same index it waits (up to
+     * {@see self::ENSURE_ATTEMPTS} tries, honouring Retry-After). A creation
+     * abandoned by a crashed request clears after about two minutes.
+     * Instafind takes up to 30 ensures a minute per website; above that it
+     * answers 429, which the SDK repeats after Retry-After like any 429.
+     *
+     * {@see DevelopmentIndexResult::wasCreated()} can be false for an index
+     * this call created, when the first answer was lost and the repeated
+     * request found it. Decide whether to load products from
+     * `index()->development()?->productCount() === 0`, not from wasCreated().
+     *
+     * `$schema` is used only when the website has no production index in the
+     * language: the index is then built from these fields. `$baseIndexId`
+     * picks the production index when there are several
+     * (409 `ambiguous_production_index`).
+     *
+     * @throws \InvalidArgumentException on a development name the API would refuse
+     * @throws InvalidSchemaException on a langcode Instafind has no analyser for
+     * @throws DevelopmentIndexLimitException when the website has no place for another development name
+     * @throws WrongKeyEnvironmentException with a production key
+     * @throws ApiException `index_being_created` still after every try; `ambiguous_production_index`
+     *         (send `$baseIndexId`; `candidates` in the body); `production_index_not_found` (send `$schema`);
+     *         422 `invalid_base_index` (`$baseIndexId` is not an active production index of the website in
+     *         the language); 422 `base_index_has_no_identifier`; 409 `index_deleted_during_creation`
+     *         (the index was deleted while being created; its `id` is in {@see ApiException::decodedBody()};
+     *         ensure again); 503 `development_indexes_disabled` …
+     * @throws InstafindException
+     */
+    public function ensureDevelopmentIndex(string $websiteId, string $devName, string $langcode, ?IndexSchema $schema = null, ?string $baseIndexId = null): DevelopmentIndexResult
+    {
+        self::assertDevName($devName);
+        IndexSchema::assertSupportedLangcode($langcode);
+        $body = [];
+        if ($baseIndexId !== null) {
+            $body['base_index_id'] = $baseIndexId;
+        }
+        if ($schema !== null) {
+            $body['fields'] = $schema->fields();
+        }
+        $path = self::BASE_PATH . '/websites/' . rawurlencode($websiteId) . '/development-indexes/' . rawurlencode($devName) . '/' . rawurlencode($langcode);
+        $request = $this->api->request('PUT', $path, [], $body === [] ? null : $body, null, true);
+
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                return new DevelopmentIndexResult(self::map($this->api->send($request)));
+            } catch (ApiException $e) {
+                if ($e->errorCode() !== 'index_being_created') {
+                    throw $e;
+                }
+                if ($attempt >= self::ENSURE_ATTEMPTS) {
+                    throw new ApiException(
+                        $e->getMessage() . ' Still being created after ' . self::ENSURE_ATTEMPTS . ' tries. A creation abandoned by a failed request clears after about two minutes; try again then.',
+                        $e->status(),
+                        $e->errorCode(),
+                        $e->retryAfter(),
+                        $e->body(),
+                        $e,
+                    );
+                }
+                $retryAfter = $e->retryAfter();
+                $this->sleeper->sleep((float) ($retryAfter !== null && $retryAfter > 0 ? min($retryAfter, self::ENSURE_MAX_DELAY) : self::ENSURE_DELAY));
+            }
+        }
+    }
+
+    /**
+     * The website's development indexes, of every development name (the key
+     * is shared by the team). Indexes being deleted are left out.
+     *
+     * @return list<SearchIndex>
+     *
+     * @throws WrongKeyEnvironmentException with a production key
+     * @throws InstafindException
+     */
+    public function developmentIndexes(string $websiteId): array
+    {
+        return array_map(static fn(array $i): SearchIndex => new SearchIndex($i), Data::maps($this->get('/websites/' . rawurlencode($websiteId) . '/development-indexes'), 'data'));
+    }
+
+    /**
+     * Copy production's setup to a development index again. Fields are
+     * merged: production's new fields are added, the index's own are kept.
+     * `$baseIndexId` picks the production index when the one it was copied
+     * from is gone and there are several.
+     *
+     * The SDK repeats it after a lost answer, and the repeat finds nothing
+     * left to change: it can report no added fields and
+     * {@see SettingsRefreshResult::reindexRecommended()} false although the
+     * first call changed fields. Write the products again after any refresh
+     * that added fields, or when in doubt.
+     *
+     * While another refresh of the index runs, or the index is busy with
+     * another operation, Instafind answers 409 `index_locked` with Retry-After; the SDK waits and repeats it like any
+     * temporary answer ({@see ClientOptions} retry policy), then throws it.
+     *
+     * A 503 `mapping_update_failed` is a partial refresh: some fields were
+     * added, the rules and settings not copied. The SDK runs the refresh
+     * again under the same retry policy, which is safe (it adds only what is
+     * missing), and the result's {@see SettingsRefreshResult::fieldsAdded()}
+     * includes the fields the failed attempts added.
+     *
+     * @throws SchemaChangedException when a field's type differs between production and the index, or
+     *         production has its identifier or title under another field id; nothing was changed but
+     *         its fieldsAdded(): delete the index and ensure it again
+     * @throws MappingUpdateFailedException when the search backend still refuses a field after the
+     *         retries: the refresh is partial; run it again later, then write the products again
+     * @throws WrongKeyEnvironmentException with a production key on a production index
+     * @throws IndexNotFoundException for an index the key does not reach: with a development key,
+     *         every production index
+     * @throws ApiException 422 `invalid_base_index`, 409 `production_index_not_found`,
+     *         `ambiguous_production_index`, `rebuild_in_progress`, `index_locked` once the retries are spent …
+     * @throws InstafindException
+     */
+    public function refreshDevelopmentIndex(string $indexId, ?string $baseIndexId = null): SettingsRefreshResult
+    {
+        $body = $baseIndexId === null ? null : ['base_index_id' => $baseIndexId];
+        $request = $this->api->request('POST', self::BASE_PATH . '/search-indices/' . rawurlencode($indexId) . '/refresh-settings', [], $body, null, true);
+
+        // The client's retry loop, run here so that what a partial attempt
+        // added is not lost from the result.
+        $added = [];
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                $data = $this->sendForIndex($indexId, $request, RetryPolicy::none());
+                break;
+            } catch (InstafindException $e) {
+                if ($e instanceof MappingUpdateFailedException) {
+                    $added = [...$added, ...$e->fieldsAdded()];
+                }
+                $delay = $this->retryPolicy->delayBeforeRetry($e, $request, $attempt);
+                if ($delay === null) {
+                    throw $e;
+                }
+                $this->sleeper->sleep($delay);
+            }
+        }
+        if ($added !== []) {
+            $data['fields_added'] = array_values(array_unique([...$added, ...Data::strings($data, 'fields_added')]));
+            $data['reindex_recommended'] = true;
+        }
+
+        return new SettingsRefreshResult($data);
+    }
+
+    /**
+     * Delete a development index and its products. Its place is free at once.
+     * A production index cannot be deleted with a key: to a development key
+     * it does not exist ({@see IndexNotFoundException}), and a production key
+     * is refused ({@see WrongKeyEnvironmentException}). After a lost answer
+     * the SDK repeats the request, so an {@see IndexNotFoundException} can
+     * also mean the first one went through.
+     *
+     * @throws WrongKeyEnvironmentException with a production key: no key deletes a production index
+     * @throws IndexNotFoundException for an index the key does not reach: with a development key,
+     *         every production index
+     * @throws InstafindException
+     */
+    public function deleteDevelopmentIndex(string $indexId): void
+    {
+        $this->forIndex($indexId, 'DELETE', '');
+    }
+
     // ---------------------------------------------------------------- reports
 
     /**
@@ -558,6 +759,16 @@ final class IntegrationApi
 
     // --------------------------------------------------------------- plumbing
 
+    private static function assertDevName(string $devName): void
+    {
+        if (preg_match(self::DEV_NAME_PATTERN, $devName) !== 1) {
+            throw new \InvalidArgumentException("'$devName' is not a development name: use up to 32 lower-case letters, digits and hyphens, starting with a letter or digit.");
+        }
+        if (in_array($devName, self::RESERVED_DEV_NAMES, true)) {
+            throw new \InvalidArgumentException("'$devName' cannot be a development name.");
+        }
+    }
+
     /**
      * A bulk delete's answer, refused unless it accounts for every id: an
      * unreadable 200 must not pass as "deleted nothing, no errors".
@@ -663,9 +874,16 @@ final class IntegrationApi
      */
     private function forIndex(string $indexId, string $method, string $path, ?array $json = null, ?bool $idempotent = null, array $query = []): array
     {
-        $request = $this->api->request($method, self::BASE_PATH . '/search-indices/' . rawurlencode($indexId) . $path, $query, $json, null, $idempotent);
+        return $this->sendForIndex($indexId, $this->api->request($method, self::BASE_PATH . '/search-indices/' . rawurlencode($indexId) . $path, $query, $json, null, $idempotent));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function sendForIndex(string $indexId, Request $request, ?RetryPolicy $retryPolicy = null): array
+    {
         try {
-            return self::map($this->api->send($request));
+            return self::map($this->api->send($request, $retryPolicy));
         } catch (ApiException $e) {
             if ($e->status() === 404 && $e->errorCode() === 'not_found') {
                 // The integration API answers a plain `not_found` for an
