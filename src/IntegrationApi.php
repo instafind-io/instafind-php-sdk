@@ -215,7 +215,9 @@ final class IntegrationApi
 
     /**
      * Replace the search behaviours. The API needs every field of the index,
-     * in the shape {@see SearchBehaviors::all()} returns.
+     * in the shape {@see SearchBehaviors::all()} returns: read them, change
+     * what you need, send them all back. To search a field only when the
+     * others find nothing, set its `fallback_only` (with `searchable` true).
      *
      * @param array<string, array<string, mixed>> $behaviors field id => behaviour
      *

@@ -52,7 +52,10 @@ final class OpenApiContractTest extends TestCase
      * Response fields the SDK reads that a schema does not list yet. The
      * backend sends them.
      */
-    private const UNDOCUMENTED_FIELDS = [];
+    private const UNDOCUMENTED_FIELDS = [
+        // instafind-backend#923 adds it; refresh the document once it merges.
+        'SearchBehaviorResource' => ['fallback_only'],
+    ];
 
     /**
      * The fields sendEverything() filters on (`brand[]=`, `price[]=`). Field
@@ -70,6 +73,7 @@ final class OpenApiContractTest extends TestCase
         'WebsiteResource' => ['id', 'slug', 'organization_id', 'name', 'domain', 'search_indices_count', 'created_at', 'updated_at'],
         'ContentSnippetPublicResource' => ['slug', 'name', 'content', 'placement', 'tags'],
         'DevelopmentIndexEnsured' => ['data', 'created'],
+        'SearchBehaviorResource' => ['searchable', 'fallback_only'],
     ];
 
     /** @var array<string, mixed> */

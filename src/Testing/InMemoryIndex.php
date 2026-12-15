@@ -14,6 +14,9 @@ final class InMemoryIndex
     /** @var array<string, array{field_id: string, type: string, token: ?string, split_delimiter: ?string}> */
     public array $fields = [];
 
+    /** @var array<string, array<string, mixed>> field id => its behaviour as last written; type defaults otherwise */
+    public array $behaviors = [];
+
     /** @var array<array-key, array<string, mixed>> product id => document */
     public array $products = [];
 
