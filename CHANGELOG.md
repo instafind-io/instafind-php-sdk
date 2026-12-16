@@ -8,6 +8,26 @@ is public API. Changes are written as files in `changelog.d/`, never here:
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-16
+
+### Added
+
+- Search behaviours carry `fallback_only`: a searchable field with it is
+  searched only when the other searchable fields find nothing, on whole words
+  without typos. Description fields have it by default. `SearchBehaviors`
+  gains `fallbackOnlyFields()`, `isFallbackOnly()` and `longTextFields()`
+  (the description fields, matched on whole words without typos), and the README explains
+  how to change it with `putSearchBehaviors()`.
+- `InMemoryInstafind` reads and replaces search behaviours, starting from the
+  field types' defaults.
+
+### Changed
+
+- `InMemoryInstafind` search follows the search behaviours, as Instafind does:
+  fields that are not searchable (URLs, images, prices, numbers by default) no
+  longer match the search text, and `fallback_only` fields, descriptions by
+  default, match only when nothing else does, on whole words.
+
 ## [1.3.0] - 2026-12-11
 
 ### Added
@@ -59,7 +79,8 @@ is public API. Changes are written as files in `changelog.d/`, never here:
 - `RetryPolicy`: temporary answers (429, 503, the "wait and retry" 409s) and unanswered idempotent requests are repeated.
 - Every request sends `User-Agent: instafind-php-sdk/<version> (<integration>/<version>; <site>)` from `UserAgent` and `Sdk::VERSION`.
 
-[Unreleased]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.0.0...v1.1.0
