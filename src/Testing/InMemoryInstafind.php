@@ -560,6 +560,7 @@ final class InMemoryInstafind implements Transport
                 'facetable_fields' => $where(self::FACETABLE),
                 'rangeable_fields' => $where(self::RANGEABLE),
                 'rebuild_pending_fields' => [],
+                'long_text_fields' => $where([FieldType::Description->value]),
                 'searchable_fields' => $where(array_diff(array_map(static fn(FieldType $t): string => $t->value, FieldType::cases()), self::NOT_TEXT_SEARCHABLE)),
                 'latin_spelling_fields' => $index->langcode === 'el' ? $where(self::ANALYSED_TEXT) : null,
                 'rebuild_pending_behaviors' => (object) [],

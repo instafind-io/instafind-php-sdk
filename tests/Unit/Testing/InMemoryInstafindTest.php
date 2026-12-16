@@ -336,6 +336,7 @@ final class InMemoryInstafindTest extends TestCase
         self::assertFalse(($behaviors->forField('title') ?? [])['fallback_only']);
         self::assertSame(['sku', 'title', 'body'], $behaviors->searchableFields());
         self::assertSame(['price'], $behaviors->rangeableFields());
+        self::assertSame(['body'], $behaviors->longTextFields());
         self::assertSame(['sku', 'title', 'price'], $behaviors->sortableFields());
     }
 

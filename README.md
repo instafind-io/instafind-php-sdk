@@ -199,7 +199,9 @@ $api->putSearchBehaviors($indexId, $all);
 ```
 
 `fallback_only` has no effect while `searchable` is false: switching a field
-off stops its search either way. `searchableFields()` lists the fields whose
+off stops its search either way. `longTextFields()` lists the description
+fields, which are matched on whole words without typos even when they are not
+fallback-only. `searchableFields()` lists the fields whose
 type allows search, whether it is on or not; `all()` says which are on.
 
 ### Development indexes

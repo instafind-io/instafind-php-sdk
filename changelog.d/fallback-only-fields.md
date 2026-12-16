@@ -3,7 +3,8 @@
 - Search behaviours carry `fallback_only`: a searchable field with it is
   searched only when the other searchable fields find nothing, on whole words
   without typos. Description fields have it by default. `SearchBehaviors`
-  gains `fallbackOnlyFields()` and `isFallbackOnly()`, and the README explains
+  gains `fallbackOnlyFields()`, `isFallbackOnly()` and `longTextFields()`
+  (the description fields, matched on whole words without typos), and the README explains
   how to change it with `putSearchBehaviors()`.
 - `InMemoryInstafind` reads and replaces search behaviours, starting from the
   field types' defaults.

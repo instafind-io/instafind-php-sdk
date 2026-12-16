@@ -70,6 +70,18 @@ final class SearchBehaviors
     }
 
     /**
+     * Long text fields (the description type): matched on whole words without
+     * typos whether or not they are fallback-only, and fallback-only by
+     * default.
+     *
+     * @return list<string>
+     */
+    public function longTextFields(): array
+    {
+        return Data::strings($this->meta(), 'long_text_fields');
+    }
+
+    /**
      * Fields that are searched only when the other searchable fields find
      * nothing: `searchable` and `fallback_only` both true.
      *

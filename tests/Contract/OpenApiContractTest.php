@@ -52,10 +52,7 @@ final class OpenApiContractTest extends TestCase
      * Response fields the SDK reads that a schema does not list yet. The
      * backend sends them.
      */
-    private const UNDOCUMENTED_FIELDS = [
-        // instafind-backend#923 adds it; refresh the document once it merges.
-        'SearchBehaviorResource' => ['fallback_only'],
-    ];
+    private const UNDOCUMENTED_FIELDS = [];
 
     /**
      * The fields sendEverything() filters on (`brand[]=`, `price[]=`). Field
@@ -183,6 +180,8 @@ final class OpenApiContractTest extends TestCase
                 ['field_id', 'fields_added']],
             'DevelopmentIndexLimitException' => [['paths', '/api/integration/v1/websites/{website}/development-indexes/{devName}/{langcode}', 'put', 'responses', '409', 'content', 'application/json', 'schema', 'properties'],
                 ['limit', 'dev_names', 'existing']],
+            'SearchBehaviors meta' => [['components', 'schemas', 'SearchBehaviorCollection', 'properties', 'meta', 'properties'],
+                ['searchable_fields', 'facetable_fields', 'rangeable_fields', 'sortable_fields', 'rebuild_pending_fields', 'long_text_fields']],
             'DevelopmentIndexSlot' => [['paths', '/api/integration/v1/websites/{website}/development-indexes/{devName}/{langcode}', 'put', 'responses', '409', 'content', 'application/json', 'schema', 'properties', 'existing', 'items', 'properties'],
                 ['dev_name', 'langcode', 'id', 'expires_at']],
         ];
