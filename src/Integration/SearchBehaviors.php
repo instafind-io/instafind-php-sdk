@@ -7,8 +7,13 @@ namespace Instafind\Sdk\Integration;
 use Instafind\Sdk\Support\Data;
 
 /**
- * How each field of an index takes part in search: searchable, a filter, a
- * range, returned in the hits, its boosts.
+ * How each field of an index takes part in search: searchable, searched only
+ * as a fallback, a filter, a range, returned in the hits, its boosts.
+ *
+ * `searchable` switches a field's text search on or off. `fallback_only`
+ * applies only to a searchable field: when true, the field is searched only
+ * when the other searchable fields find nothing, and then on whole words
+ * without typos. A description field has it by default, every other type not.
  */
 final class SearchBehaviors
 {
@@ -20,10 +25,11 @@ final class SearchBehaviors
     public function __construct(private readonly array $raw) {}
 
     /**
-     * Per field id, its behaviour as the API names it (`searchable`, `fuzzy`,
-     * `facet`, `range`, `include_in_results`, `exact_match_boost`,
-     * `partial_match_boost`, `sort_label`, `value_detection`, `sortable`,
-     * `latin_spelling`). The shape {@see \Instafind\Sdk\IntegrationApi::putSearchBehaviors()} takes.
+     * Per field id, its behaviour as the API names it (`searchable`,
+     * `fallback_only`, `fuzzy`, `facet`, `range`, `include_in_results`,
+     * `exact_match_boost`, `partial_match_boost`, `sort_label`,
+     * `value_detection`, `sortable`, `latin_spelling`). The shape
+     * {@see \Instafind\Sdk\IntegrationApi::putSearchBehaviors()} takes.
      *
      * @return array<string, array<string, mixed>>
      */
@@ -52,11 +58,57 @@ final class SearchBehaviors
     }
 
     /**
+     * Fields whose type allows `searchable` (all but numbers, booleans, URLs
+     * and images, and not waiting for a rebuild), whether it is on or not.
+     * Which fields are searched is in {@see self::all()}.
+     *
      * @return list<string>
      */
     public function searchableFields(): array
     {
         return Data::strings($this->meta(), 'searchable_fields');
+    }
+
+    /**
+     * Long text fields (the description type): matched on whole words without
+     * typos whether or not they are fallback-only, and fallback-only by
+     * default.
+     *
+     * @return list<string>
+     */
+    public function longTextFields(): array
+    {
+        return Data::strings($this->meta(), 'long_text_fields');
+    }
+
+    /**
+     * Fields that are searched only when the other searchable fields find
+     * nothing: `searchable` and `fallback_only` both true.
+     *
+     * @return list<string>
+     */
+    public function fallbackOnlyFields(): array
+    {
+        $out = [];
+        foreach ($this->all() as $field => $behavior) {
+            if (self::fallbackOnly($behavior)) {
+                // A field id "1" is an int key again here.
+                $out[] = (string) $field;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Whether a field is searched only as a fallback; false for a field that
+     * is not searchable or that the index does not have.
+     */
+    public function isFallbackOnly(string $fieldId): bool
+    {
+        $behavior = $this->forField($fieldId);
+
+        return $behavior !== null && self::fallbackOnly($behavior);
     }
 
     /**
@@ -99,6 +151,14 @@ final class SearchBehaviors
     public function raw(): array
     {
         return $this->raw;
+    }
+
+    /**
+     * @param array<string, mixed> $behavior
+     */
+    private static function fallbackOnly(array $behavior): bool
+    {
+        return ($behavior['searchable'] ?? false) === true && ($behavior['fallback_only'] ?? false) === true;
     }
 
     /**

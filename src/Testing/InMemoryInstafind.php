@@ -31,13 +31,26 @@ use Instafind\Sdk\Transport\Transport;
  *
  * It answers as a development key of one website would be answered: the key,
  * the website, ensure, list, refresh and delete of development indexes, an
- * index, its field definitions (list, add), product writes and deletes
- * (single and bulk), stored products, their ids and count, and public search.
- * Search matches `q` as a case-insensitive substring of any text value and
- * filters by exact value (or a `min-max` range on numbers); it pages with
+ * index, its field definitions (list, add), its search behaviours (read,
+ * replace), product writes and deletes (single and bulk), stored products,
+ * their ids and count, and public search.
+ *
+ * Search matches `q` as a case-insensitive substring of the searchable
+ * fields' text (and of values of fields the index does not declare, such as
+ * `id`). Fields with `fallback_only` are searched only when that finds
+ * nothing: then every word of `q` must be in a searchable field, on whole
+ * words in a fallback-only one. It
+ * filters by exact value (or a `min-max` range on numbers), pages with
  * `limit` and `page` and sorts by `sort`/`order`. There is no ranking, no
- * facets, no merchandising. Any other route answers 404
+ * fuzziness, no facets, no merchandising. Any other route answers 404
  * `route_not_supported`. Every write is searchable at once.
+ *
+ * Search behaviours start at the field type's defaults, as Instafind's: a
+ * description field is searchable with `fallback_only`. A replace needs every
+ * field of the index and each behaviour key but `fallback_only` and
+ * `value_detection` (left out: kept as they were); it checks the values' types
+ * and that `searchable` is on only where the type allows text search, not the
+ * API's other rules.
  *
  * Without {@see self::withProductionIndex()} the website has no production
  * index, so an ensure needs the schema, as against a real website without
@@ -52,6 +65,53 @@ final class InMemoryInstafind implements Transport
     private const DEFAULT_LIMIT = 7;
 
     private const IDLE_DAYS = 30;
+
+    /** The behaviour every field type starts from: the backend's FieldType::baseSearchBehaviors(). */
+    private const BASE_BEHAVIOR = [
+        'searchable' => false,
+        'fallback_only' => false,
+        'fuzzy' => false,
+        'facet' => false,
+        'range' => false,
+        'include_in_results' => true,
+        'exact_match_boost' => 1.0,
+        'partial_match_boost' => 0.5,
+        'sort_label' => '',
+        'value_detection' => null,
+        'sortable' => false,
+        'latin_spelling' => false,
+    ];
+
+    /** Per type, what differs from BASE_BEHAVIOR: the backend's FieldType::defaultSearchBehaviors(). */
+    private const TYPE_BEHAVIORS = [
+        'title' => ['searchable' => true, 'fuzzy' => true, 'exact_match_boost' => 10.0, 'partial_match_boost' => 5.0, 'latin_spelling' => true],
+        'price' => ['range' => true],
+        'sale_price' => ['range' => true],
+        'brand' => ['searchable' => true, 'facet' => true, 'exact_match_boost' => 5.0, 'partial_match_boost' => 2.0, 'latin_spelling' => true],
+        'category' => ['searchable' => true, 'facet' => true, 'exact_match_boost' => 2.0, 'partial_match_boost' => 1.0, 'latin_spelling' => true],
+        'description' => ['searchable' => true, 'fallback_only' => true, 'fuzzy' => true, 'include_in_results' => false, 'partial_match_boost' => 0.3],
+        'identifier' => ['searchable' => true, 'exact_match_boost' => 15.0, 'partial_match_boost' => 0.0],
+        'sku' => ['searchable' => true, 'exact_match_boost' => 15.0, 'partial_match_boost' => 0.0],
+        'attribute' => ['searchable' => true, 'latin_spelling' => true],
+        'availability' => ['facet' => true],
+        'boolean' => ['facet' => true],
+        'size' => ['facet' => true],
+        'barcode' => ['searchable' => true, 'exact_match_boost' => 15.0, 'partial_match_boost' => 0.0],
+        'color' => ['searchable' => true, 'facet' => true, 'exact_match_boost' => 2.0, 'partial_match_boost' => 1.0, 'latin_spelling' => true],
+        'mpn' => ['searchable' => true, 'exact_match_boost' => 12.0, 'partial_match_boost' => 0.0],
+        'number' => ['range' => true],
+    ];
+
+    /** Types whose fields do not allow `searchable`: not FieldType::supportsTextSearch() in the backend. */
+    private const NOT_TEXT_SEARCHABLE = ['price', 'sale_price', 'number', 'boolean', 'url', 'image', 'no_index'];
+
+    private const FACETABLE = ['title', 'brand', 'category', 'color', 'attribute', 'size', 'availability', 'boolean', 'identifier', 'sku', 'mpn'];
+
+    private const SORTABLE = ['price', 'sale_price', 'number', 'identifier', 'sku', 'mpn', 'availability', 'boolean', 'title', 'category', 'brand', 'color', 'attribute'];
+
+    private const RANGEABLE = ['price', 'sale_price', 'number'];
+
+    private const ANALYSED_TEXT = ['title', 'description', 'category', 'brand', 'color', 'attribute'];
 
     /** The search parameters that are never field filters: the backend's SearchFilterRequest::RESERVED. */
     private const RESERVED_SEARCH_PARAMS = [
@@ -232,6 +292,8 @@ final class InMemoryInstafind implements Transport
             $method === 'POST' && $rest === '/refresh-settings' => $this->refresh($id, $body),
             $method === 'GET' && $rest === '/field-definitions' => self::json(200, ['data' => array_values(array_map(self::fieldResource(...), $this->indexes[$id]->fields))]),
             $method === 'POST' && $rest === '/field-definitions' => $this->addField($id, $body),
+            $method === 'GET' && $rest === '/search-behaviors' => self::json(200, $this->behaviorCollection($this->indexes[$id])),
+            $method === 'PUT' && $rest === '/search-behaviors' => $this->putBehaviors($id, $body),
             $method === 'POST' && $rest === '/products' => $this->upsert($id, is_array($body['products'] ?? null) ? array_values($body['products']) : [], $query),
             $method === 'PUT' && str_starts_with($rest, '/products/') => $this->upsert($id, [[...$body, $this->identifier($id) => rawurldecode(substr($rest, strlen('/products/')))]], $query),
             $method === 'DELETE' && str_starts_with($rest, '/products/') => $this->deleteOne($id, rawurldecode(substr($rest, strlen('/products/')))),
@@ -400,6 +462,110 @@ final class InMemoryInstafind implements Transport
         $this->indexes[$id]->fields[$fieldId] = self::field($body);
 
         return self::json(201, ['data' => self::fieldResource($this->indexes[$id]->fields[$fieldId])]);
+    }
+
+    // ------------------------------------------------------ search behaviours
+
+    /**
+     * @param array<array-key, mixed> $body
+     */
+    private function putBehaviors(string $id, array $body): Response
+    {
+        $index = $this->indexes[$id];
+        $behaviors = $body['behaviors'] ?? null;
+        if (!is_array($behaviors)) {
+            return self::validation('behaviors', 'The behaviors field is required.');
+        }
+        $given = array_map('strval', array_keys($behaviors));
+        $missing = array_diff(array_keys($index->fields), $given);
+        if ($missing !== []) {
+            return self::validation('behaviors', 'Missing behaviors for fields: ' . implode(', ', $missing));
+        }
+        $unknown = array_diff($given, array_map('strval', array_keys($index->fields)));
+        if ($unknown !== []) {
+            return self::validation('behaviors', 'Unknown field IDs provided: ' . implode(', ', $unknown));
+        }
+
+        $written = [];
+        foreach ($behaviors as $fieldId => $behavior) {
+            $fieldId = (string) $fieldId;
+            $key = 'behaviors.' . $fieldId;
+            if (!is_array($behavior)) {
+                return self::validation($key, 'The behavior must be an object.');
+            }
+            $extra = array_diff(array_map('strval', array_keys($behavior)), array_keys(self::BASE_BEHAVIOR));
+            if ($extra !== []) {
+                return self::validation($key, 'Unknown behavior keys: ' . implode(', ', $extra));
+            }
+            $current = $this->behavior($index, $fieldId);
+            foreach (self::BASE_BEHAVIOR as $name => $default) {
+                $optional = in_array($name, ['fallback_only', 'value_detection'], true);
+                if (!array_key_exists($name, $behavior)) {
+                    if ($optional) {
+                        continue;
+                    }
+
+                    return self::validation("$key.$name", "The $key.$name field is required.");
+                }
+                $value = $behavior[$name];
+                $valid = match (true) {
+                    is_bool($default) => is_bool($value),
+                    is_float($default) => (is_int($value) || is_float($value)) && $value >= 0 && $value <= 100,
+                    $name === 'sort_label' => $value === null || (is_string($value) && mb_strlen($value) <= 50),
+                    default => $value === null || is_array($value),
+                };
+                if (!$valid) {
+                    return self::validation("$key.$name", "The $key.$name field is not valid.");
+                }
+                $current[$name] = is_int($value) ? (float) $value : $value;
+            }
+            if ($current['searchable'] === true && in_array($index->fields[$fieldId]['type'], self::NOT_TEXT_SEARCHABLE, true)) {
+                return self::validation('behaviors', "Search is not available for fields: $fieldId");
+            }
+            $written[$fieldId] = $current;
+        }
+        $index->behaviors = $written;
+
+        return self::json(200, ['message' => 'Search behaviors updated successfully', 'data' => $this->behaviorCollection($index)]);
+    }
+
+    /**
+     * A field's behaviour: as last written, else its type's defaults.
+     *
+     * @return array<string, mixed>
+     */
+    private function behavior(InMemoryIndex $index, string $fieldId): array
+    {
+        $type = $index->fields[$fieldId]['type'] ?? '';
+
+        return $index->behaviors[$fieldId] ?? [...self::BASE_BEHAVIOR, ...(self::TYPE_BEHAVIORS[$type] ?? [])];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function behaviorCollection(InMemoryIndex $index): array
+    {
+        $data = [];
+        $where = static fn(array $types): array => array_map('strval', array_keys(array_filter($index->fields, static fn(array $f): bool => in_array($f['type'], $types, true))));
+        foreach (array_keys($index->fields) as $fieldId) {
+            $data[(string) $fieldId] = $this->behavior($index, (string) $fieldId);
+        }
+
+        return [
+            'data' => (object) $data,
+            'meta' => [
+                'field_count' => count($data),
+                'sortable_fields' => $where(self::SORTABLE),
+                'facetable_fields' => $where(self::FACETABLE),
+                'rangeable_fields' => $where(self::RANGEABLE),
+                'rebuild_pending_fields' => [],
+                'long_text_fields' => $where([FieldType::Description->value]),
+                'searchable_fields' => $where(array_diff(array_map(static fn(FieldType $t): string => $t->value, FieldType::cases()), self::NOT_TEXT_SEARCHABLE)),
+                'latin_spelling_fields' => $index->langcode === 'el' ? $where(self::ANALYSED_TEXT) : null,
+                'rebuild_pending_behaviors' => (object) [],
+            ],
+        ];
     }
 
     // --------------------------------------------------------------- products
@@ -574,17 +740,36 @@ final class InMemoryInstafind implements Transport
             $filters[$name] = array_map(static fn(mixed $v): string => is_scalar($v) ? (string) $v : '', is_array($values) ? array_values($values) : [$values]);
         }
 
-        $hits = [];
-        foreach ($this->indexes[$id]->products as $uid => $product) {
-            if ($text !== '' && !self::matchesText($product, $text)) {
-                continue;
+        // Fields not searched in the first pass: not searchable, or fallback-only.
+        $index = $this->indexes[$id];
+        $skipped = [];
+        $fallback = [];
+        foreach (array_keys($index->fields) as $fieldId) {
+            $behavior = $this->behavior($index, (string) $fieldId);
+            if ($behavior['searchable'] !== true || $behavior['fallback_only'] === true) {
+                $skipped[] = (string) $fieldId;
             }
-            foreach ($filters as $field => $values) {
-                if (!self::matchesFilter($product[$field] ?? null, $values)) {
-                    continue 2;
+            if ($behavior['searchable'] === true && $behavior['fallback_only'] === true) {
+                $fallback[] = (string) $fieldId;
+            }
+        }
+
+        $searched = static fn(array $product): array => array_diff_key($product, array_flip($skipped));
+        $hits = $this->hits($index, $filters, static fn(array $product): bool => $text === '' || self::matchesText($searched($product), $text));
+        $words = self::words($text);
+        if ($hits === [] && $words !== [] && $fallback !== []) {
+            // As the backend's fallback: every word is searched in the other
+            // searchable fields and, on whole words, in the fallback ones.
+            $hits = $this->hits($index, $filters, static function (array $product) use ($words, $searched, $fallback): bool {
+                $whole = self::words(self::text(array_intersect_key($product, array_flip($fallback))));
+                foreach ($words as $word) {
+                    if (!in_array($word, $whole, true) && !self::matchesText($searched($product), $word)) {
+                        return false;
+                    }
                 }
-            }
-            $hits[] = ['_id' => (string) $uid, '_source' => $product];
+
+                return true;
+            });
         }
 
         $sort = is_string($query['sort'] ?? null) ? $query['sort'] : '';
@@ -612,6 +797,61 @@ final class InMemoryInstafind implements Transport
             'category_matches' => [],
             'applied' => ['filters' => array_keys($filters), 'ignored' => $ignored],
         ]);
+    }
+
+    /**
+     * @param array<string, list<string>>              $filters
+     * @param \Closure(array<array-key, mixed>): bool $matches
+     *
+     * @return list<array{_id: string, _source: array<string, mixed>}>
+     */
+    private function hits(InMemoryIndex $index, array $filters, \Closure $matches): array
+    {
+        $hits = [];
+        foreach ($index->products as $uid => $product) {
+            if (!$matches($product)) {
+                continue;
+            }
+            foreach ($filters as $field => $values) {
+                if (!self::matchesFilter($product[$field] ?? null, $values)) {
+                    continue 2;
+                }
+            }
+            $hits[] = ['_id' => (string) $uid, '_source' => $product];
+        }
+
+        return $hits;
+    }
+
+    /**
+     * The text values of a product, nested ones too, joined by spaces.
+     *
+     * @param array<array-key, mixed> $values
+     */
+    private static function text(array $values): string
+    {
+        $out = '';
+        foreach ($values as $value) {
+            if (is_string($value)) {
+                $out .= ' ' . $value;
+            } elseif (is_array($value)) {
+                $out .= ' ' . self::text($value);
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * The lowercased words of a text: runs of letters and digits.
+     *
+     * @return list<string>
+     */
+    private static function words(string $text): array
+    {
+        $words = preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower($text), -1, PREG_SPLIT_NO_EMPTY);
+
+        return $words === false ? [] : array_values(array_unique($words));
     }
 
     /**

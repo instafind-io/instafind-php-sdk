@@ -323,6 +323,103 @@ final class InMemoryInstafindTest extends TestCase
         $this->public->search('missing', SearchQuery::text('x'));
     }
 
+    public function testSearchBehaviorsStartAtTheTypeDefaults(): void
+    {
+        $schema = IndexSchema::fromFields(['sku' => FieldType::Identifier, 'title' => FieldType::Title, 'body' => FieldType::Description, 'price' => FieldType::Price]);
+        $id = $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el', $schema)->index()->id();
+
+        $behaviors = $this->api->searchBehaviors($id);
+
+        self::assertSame(['sku', 'title', 'body', 'price'], array_keys($behaviors->all()));
+        self::assertSame(['body'], $behaviors->fallbackOnlyFields());
+        self::assertSame(['searchable' => true, 'fallback_only' => true, 'fuzzy' => true, 'include_in_results' => false], array_intersect_key($behaviors->forField('body') ?? [], array_flip(['searchable', 'fallback_only', 'fuzzy', 'include_in_results'])));
+        self::assertFalse(($behaviors->forField('title') ?? [])['fallback_only']);
+        self::assertSame(['sku', 'title', 'body'], $behaviors->searchableFields());
+        self::assertSame(['price'], $behaviors->rangeableFields());
+        self::assertSame(['body'], $behaviors->longTextFields());
+        self::assertSame(['sku', 'title', 'price'], $behaviors->sortableFields());
+    }
+
+    public function testFallbackOnlyIsWrittenAndKept(): void
+    {
+        $schema = IndexSchema::fromFields(['sku' => FieldType::Identifier, 'title' => FieldType::Title, 'body' => FieldType::Description, 'tags' => FieldType::Attribute]);
+        $id = $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el', $schema)->index()->id();
+        $all = $this->api->searchBehaviors($id)->all();
+
+        $all['body']['fallback_only'] = false;
+        $all['tags']['fallback_only'] = true;
+        $written = $this->api->putSearchBehaviors($id, $all);
+        self::assertSame(['tags'], $written->fallbackOnlyFields());
+
+        // Left out, it keeps what is stored.
+        unset($all['tags']['fallback_only']);
+        $all['title']['fuzzy'] = false;
+        $this->api->putSearchBehaviors($id, $all);
+        $read = $this->api->searchBehaviors($id);
+        self::assertSame(['tags'], $read->fallbackOnlyFields());
+        self::assertFalse(($read->forField('title') ?? [])['fuzzy']);
+
+        // Switched off, a field is not searched, fallback-only or not.
+        $all['tags']['searchable'] = false;
+        self::assertSame([], $this->api->putSearchBehaviors($id, $all)->fallbackOnlyFields());
+    }
+
+    public function testPutSearchBehaviorsIsValidated(): void
+    {
+        $schema = IndexSchema::fromFields(['sku' => FieldType::Identifier, 'price' => FieldType::Price]);
+        $id = $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el', $schema)->index()->id();
+        $all = $this->api->searchBehaviors($id)->all();
+
+        $refused = [
+            'missing field' => ['sku' => $all['sku']],
+            'unknown field' => [...$all, 'colour' => $all['sku']],
+            'unknown key' => [...$all, 'sku' => [...$all['sku'], 'when_searched' => 'fallback']],
+            'not a bool' => [...$all, 'sku' => [...$all['sku'], 'fallback_only' => 'yes']],
+            'missing key' => [...$all, 'sku' => array_diff_key($all['sku'], ['fuzzy' => true])],
+            'boost too high' => [...$all, 'sku' => [...$all['sku'], 'exact_match_boost' => 101]],
+            'type not searchable' => [...$all, 'price' => [...$all['price'], 'searchable' => true]],
+        ];
+        foreach ($refused as $case => $behaviors) {
+            try {
+                $this->api->putSearchBehaviors($id, $behaviors);
+                self::fail("$case was accepted");
+            } catch (ApiException $e) {
+                self::assertSame(422, $e->status(), $case);
+            }
+        }
+        self::assertSame($all, $this->api->searchBehaviors($id)->all());
+    }
+
+    public function testSearchFollowsTheBehaviors(): void
+    {
+        $schema = IndexSchema::fromFields(['sku' => FieldType::Identifier, 'title' => FieldType::Title, 'body' => FieldType::Description, 'url' => FieldType::Url]);
+        $id = $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el', $schema)->index()->id();
+        $this->api->upsertProducts($id, [
+            ['sku' => '1', 'title' => 'Red shoe', 'body' => 'Leather upper, rubber sole.', 'url' => 'https://shop.test/red-shoe'],
+            ['sku' => '2', 'title' => 'Rubber boot', 'body' => 'Waterproof boot for rain.', 'url' => 'https://shop.test/boot'],
+            ['sku' => '3', 'title' => 'Wool hat', 'body' => 'Warm wool, hand knitted.', 'url' => 'https://shop.test/hat'],
+        ]);
+
+        // The title matches: the description, fallback-only, is not searched.
+        self::assertSame(['2'], self::ids($this->public->search($id, SearchQuery::text('rubber'))));
+        // Nothing else matches: the description is, on whole words.
+        self::assertSame(['1'], self::ids($this->public->search($id, SearchQuery::text('leather sole'))));
+        self::assertSame([], self::ids($this->public->search($id, SearchQuery::text('leath'))));
+        // In the fallback, words may be found in different fields.
+        self::assertSame(['1'], self::ids($this->public->search($id, SearchQuery::text('red leather'))));
+        self::assertSame([], self::ids($this->public->search($id, SearchQuery::text('red waterproof'))));
+        // The fallback keeps the filters.
+        self::assertSame([], self::ids($this->public->search($id, SearchQuery::text('leather')->filter('sku', ['3']))));
+        // A field that is not searchable is never searched.
+        self::assertSame([], self::ids($this->public->search($id, SearchQuery::text('shop.test'))));
+
+        $all = $this->api->searchBehaviors($id)->all();
+        $all['body']['fallback_only'] = false;
+        $this->api->putSearchBehaviors($id, $all);
+        self::assertSame(['1', '2'], self::ids($this->public->search($id, SearchQuery::text('rubber'))));
+        self::assertSame(['1'], self::ids($this->public->search($id, SearchQuery::text('leath'))));
+    }
+
     public function testAProductWithAnUndeclaredFieldIsRejectedInsideThe200(): void
     {
         $id = $this->api->ensureDevelopmentIndex(self::WEBSITE, 'nikos', 'el', $this->schema)->index()->id();

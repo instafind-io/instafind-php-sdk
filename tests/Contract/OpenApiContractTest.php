@@ -70,6 +70,7 @@ final class OpenApiContractTest extends TestCase
         'WebsiteResource' => ['id', 'slug', 'organization_id', 'name', 'domain', 'search_indices_count', 'created_at', 'updated_at'],
         'ContentSnippetPublicResource' => ['slug', 'name', 'content', 'placement', 'tags'],
         'DevelopmentIndexEnsured' => ['data', 'created'],
+        'SearchBehaviorResource' => ['searchable', 'fallback_only'],
     ];
 
     /** @var array<string, mixed> */
@@ -179,6 +180,8 @@ final class OpenApiContractTest extends TestCase
                 ['field_id', 'fields_added']],
             'DevelopmentIndexLimitException' => [['paths', '/api/integration/v1/websites/{website}/development-indexes/{devName}/{langcode}', 'put', 'responses', '409', 'content', 'application/json', 'schema', 'properties'],
                 ['limit', 'dev_names', 'existing']],
+            'SearchBehaviors meta' => [['components', 'schemas', 'SearchBehaviorCollection', 'properties', 'meta', 'properties'],
+                ['searchable_fields', 'facetable_fields', 'rangeable_fields', 'sortable_fields', 'rebuild_pending_fields', 'long_text_fields']],
             'DevelopmentIndexSlot' => [['paths', '/api/integration/v1/websites/{website}/development-indexes/{devName}/{langcode}', 'put', 'responses', '409', 'content', 'application/json', 'schema', 'properties', 'existing', 'items', 'properties'],
                 ['dev_name', 'langcode', 'id', 'expires_at']],
         ];

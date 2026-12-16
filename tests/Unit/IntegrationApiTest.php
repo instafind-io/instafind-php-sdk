@@ -180,6 +180,29 @@ final class IntegrationApiTest extends TestCase
         self::assertSame(['facet' => true], $numeric->forField('1'));
     }
 
+    public function testFallbackOnlyFields(): void
+    {
+        $this->transport->queueJson(200, ['data' => [
+            'title' => ['searchable' => true, 'fallback_only' => false],
+            'body' => ['searchable' => true, 'fallback_only' => true],
+            'notes' => ['searchable' => false, 'fallback_only' => true],
+            'brand' => ['searchable' => true],
+        ], 'meta' => ['searchable_fields' => ['title', 'body', 'notes', 'brand']]]);
+
+        $behaviors = $this->api->searchBehaviors(self::INDEX);
+
+        self::assertSame(['body'], $behaviors->fallbackOnlyFields());
+        self::assertTrue($behaviors->isFallbackOnly('body'));
+        self::assertFalse($behaviors->isFallbackOnly('notes'));
+        self::assertFalse($behaviors->isFallbackOnly('brand'));
+        self::assertFalse($behaviors->isFallbackOnly('missing'));
+
+        $this->transport->queueJson(200, ['data' => ['0' => ['searchable' => true], '1' => ['searchable' => true, 'fallback_only' => true]], 'meta' => []]);
+        $numeric = $this->api->searchBehaviors(self::INDEX);
+        self::assertSame(['1'], $numeric->fallbackOnlyFields());
+        self::assertTrue($numeric->isFallbackOnly('1'));
+    }
+
     public function testACampaignPageCannotBeCleared(): void
     {
         $this->expectException(\InvalidArgumentException::class);

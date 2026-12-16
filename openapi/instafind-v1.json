@@ -718,7 +718,7 @@
                         "description": "index_not_found — the index does not exist, is not yours, or is not active. All three answer alike so existence cannot be probed"
                     },
                     "409": {
-                        "description": "index_not_ready (the physical index is missing), index_locked or write_conflict — all retryable, see Retry-After"
+                        "description": "index_not_ready (the physical index is missing), index_locked or write_conflict — all retryable, see Retry-After; or index_suspended (suspended by instafind, not retryable)"
                     },
                     "422": {
                         "description": "duplicate_product_ids — the same product id appears more than once; or product_limit_reached — on a development index, the write would take it above its product limit (`limit`, `stored`). Nothing was stored in either case",
@@ -862,7 +862,7 @@
                         "description": "index_not_found — the index does not exist, is not yours, or is not active"
                     },
                     "409": {
-                        "description": "index_not_api_sourced (a feed index: delete one product at a time), or index_not_ready, index_locked or write_conflict — retryable, see Retry-After"
+                        "description": "index_not_api_sourced (a feed index: delete one product at a time), index_suspended (suspended by instafind), or index_not_ready, index_locked or write_conflict — retryable, see Retry-After"
                     },
                     "422": {
                         "description": "Validation (1 to 500 ids, each a string or an integer; a decimal number, a boolean, null, an array or an object refuses the whole request), or duplicate_product_ids — the same id appears more than once; nothing was deleted"
@@ -948,7 +948,7 @@
                         "description": "index_not_found — the index does not exist, is not yours, or is not active"
                     },
                     "409": {
-                        "description": "index_not_ready, index_locked or write_conflict — all retryable, see Retry-After"
+                        "description": "index_not_ready, index_locked or write_conflict — all retryable, see Retry-After; or index_suspended (suspended by instafind, not retryable)"
                     },
                     "422": {
                         "description": "The body is not a non-empty JSON object; or product_limit_reached — on a development index, a new product would take it above its product limit (`limit`, `stored`), nothing was stored. An unusable URL id is not a 422: it comes back in a 200 as one failed item (`reason: invalid_id: …`)",
@@ -1039,7 +1039,7 @@
                         "description": "index_not_found — the index does not exist, is not yours, or is not active"
                     },
                     "409": {
-                        "description": "Index not ready or busy; retryable"
+                        "description": "Index not ready or busy, retryable; or index_suspended (suspended by instafind)"
                     },
                     "422": {
                         "description": "invalid_product_id — on an API-sourced index, the URL id is empty after trimming, over 255 characters or 512 bytes, or holds a NUL character"
@@ -4663,6 +4663,16 @@
                                     "storage_gb"
                                 ]
                             },
+                            "long_text_fields": {
+                                "description": "Long text (description) fields: matched on whole words without typos, and `fallback_only` by default",
+                                "type": "array",
+                                "items": {
+                                    "type": "string"
+                                },
+                                "example": [
+                                    "description"
+                                ]
+                            },
                             "latin_spelling_fields": {
                                 "description": "Fields that allow `latin_spelling`. Null unless the index is Greek",
                                 "type": [
@@ -4706,6 +4716,11 @@
                     "searchable": {
                         "type": "boolean",
                         "example": true
+                    },
+                    "fallback_only": {
+                        "description": "Only while searchable: the field is searched only when the other fields find nothing, on whole words without typos. Defaults to true for a description, false otherwise. Left out of an update, the stored value stays.",
+                        "type": "boolean",
+                        "example": false
                     },
                     "fuzzy": {
                         "type": "boolean",

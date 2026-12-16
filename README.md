@@ -174,6 +174,36 @@ the campaign page, default filters and templates, stored products, analytics,
 the index summary, orders and customer erasure. See `IntegrationApi` for the
 full list.
 
+### Search behaviours
+
+Each field has a behaviour: whether it is searched (`searchable`), a filter
+(`facet`), a range, sortable, returned in the hits, and its boosts. A
+searchable field with `fallback_only` is searched only when the other
+searchable fields find nothing, and then on whole words, without typos.
+Description fields have it by default; every other type starts without it.
+Use it for long text that should rescue a search with no hits without
+crowding out title and brand matches.
+
+The API replaces all behaviours at once, so read them, change what you need
+and send them all back:
+
+```php
+$behaviors = $api->searchBehaviors($indexId);
+$behaviors->fallbackOnlyFields();      // ['description']
+$behaviors->isFallbackOnly('title');   // false
+
+$all = $behaviors->all();
+$all['description']['fallback_only'] = false; // search it with the other fields
+$all['material']['fallback_only'] = true;     // only when nothing else matches
+$api->putSearchBehaviors($indexId, $all);
+```
+
+`fallback_only` has no effect while `searchable` is false: switching a field
+off stops its search either way. `longTextFields()` lists the description
+fields, which are matched on whole words without typos even when they are not
+fallback-only. `searchableFields()` lists the fields whose
+type allows search, whether it is on or not; `all()` says which are on.
+
 ### Development indexes
 
 A developer working on a site's integration gets their own indexes, found or
@@ -396,12 +426,14 @@ $instafind->requests();                    // every request, in order
 ```
 
 It answers as Instafind answers a development key: the key, ensure, list,
-refresh and delete of development indexes, an index and its fields, product
-writes and deletes (one and bulk), stored products and their ids, and public
-search. Search matches the text as a case-insensitive substring of any text
-value and filters by exact value (or a range on numbers), with paging and
-sorting; it does no ranking, facets or merchandising. Any other route answers
-404 `route_not_supported`.
+refresh and delete of development indexes, an index, its fields and its search
+behaviours, product writes and deletes (one and bulk), stored products and
+their ids, and public search. Search matches the text as a case-insensitive
+substring of the searchable fields; fields with `fallback_only` are searched
+only when that finds nothing, and then on whole words. It filters by exact
+value (or a range on numbers), with paging and sorting; it does no ranking,
+typo tolerance, facets or merchandising. Any other route answers 404
+`route_not_supported`.
 
 - Limits are Instafind's defaults: 20,000 products per index and 3
   development names. `new InMemoryInstafind(productLimit: 2, devNameLimit: 1)`
@@ -413,6 +445,9 @@ sorting; it does no ranking, facets or merchandising. Any other route answers
   site without one. `withProductionIndex('el', $schema)` gives the site one:
   an ensure without a schema then copies its fields, and calling it again with
   other fields lets you test a refresh.
+- Search behaviours start at Instafind's defaults for each field type. A
+  replace needs every field and every key, except `fallback_only` and
+  `value_detection`, which keep their value when left out.
 - Pass a `Clock` to control the dates it reports.
 
 ## Stability
