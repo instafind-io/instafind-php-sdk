@@ -80,7 +80,8 @@ final class SearchBehaviors
         $out = [];
         foreach ($this->all() as $field => $behavior) {
             if (self::fallbackOnly($behavior)) {
-                $out[] = $field;
+                // A field id "1" is an int key again here.
+                $out[] = (string) $field;
             }
         }
 

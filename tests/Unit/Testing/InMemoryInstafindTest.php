@@ -404,6 +404,9 @@ final class InMemoryInstafindTest extends TestCase
         // Nothing else matches: the description is, on whole words.
         self::assertSame(['1'], self::ids($this->public->search($id, SearchQuery::text('leather sole'))));
         self::assertSame([], self::ids($this->public->search($id, SearchQuery::text('leath'))));
+        // In the fallback, words may be found in different fields.
+        self::assertSame(['1'], self::ids($this->public->search($id, SearchQuery::text('red leather'))));
+        self::assertSame([], self::ids($this->public->search($id, SearchQuery::text('red waterproof'))));
         // The fallback keeps the filters.
         self::assertSame([], self::ids($this->public->search($id, SearchQuery::text('leather')->filter('sku', ['3']))));
         // A field that is not searchable is never searched.

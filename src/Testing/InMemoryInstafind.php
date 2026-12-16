@@ -38,7 +38,8 @@ use Instafind\Sdk\Transport\Transport;
  * Search matches `q` as a case-insensitive substring of the searchable
  * fields' text (and of values of fields the index does not declare, such as
  * `id`). Fields with `fallback_only` are searched only when that finds
- * nothing, and then on whole words: every word of `q` in one of them. It
+ * nothing: then every word of `q` must be in a searchable field, on whole
+ * words in a fallback-only one. It
  * filters by exact value (or a `min-max` range on numbers), pages with
  * `limit` and `page` and sorts by `sort`/`order`. There is no ranking, no
  * fuzziness, no facets, no merchandising. Any other route answers 404
@@ -101,7 +102,7 @@ final class InMemoryInstafind implements Transport
         'number' => ['range' => true],
     ];
 
-    /** Types whose fields allow `searchable`: not FieldType::supportsTextSearch() in the backend. */
+    /** Types whose fields do not allow `searchable`: not FieldType::supportsTextSearch() in the backend. */
     private const NOT_TEXT_SEARCHABLE = ['price', 'sale_price', 'number', 'boolean', 'url', 'image', 'no_index'];
 
     private const FACETABLE = ['title', 'brand', 'category', 'color', 'attribute', 'size', 'availability', 'boolean', 'identifier', 'sku', 'mpn'];
@@ -752,10 +753,22 @@ final class InMemoryInstafind implements Transport
             }
         }
 
-        $hits = $this->hits($index, $filters, static fn(array $product): bool => $text === '' || self::matchesText(array_diff_key($product, array_flip($skipped)), $text));
+        $searched = static fn(array $product): array => array_diff_key($product, array_flip($skipped));
+        $hits = $this->hits($index, $filters, static fn(array $product): bool => $text === '' || self::matchesText($searched($product), $text));
         $words = self::words($text);
         if ($hits === [] && $words !== [] && $fallback !== []) {
-            $hits = $this->hits($index, $filters, static fn(array $product): bool => array_diff($words, self::words(self::text(array_intersect_key($product, array_flip($fallback))))) === []);
+            // As the backend's fallback: every word is searched in the other
+            // searchable fields and, on whole words, in the fallback ones.
+            $hits = $this->hits($index, $filters, static function (array $product) use ($words, $searched, $fallback): bool {
+                $whole = self::words(self::text(array_intersect_key($product, array_flip($fallback))));
+                foreach ($words as $word) {
+                    if (!in_array($word, $whole, true) && !self::matchesText($searched($product), $word)) {
+                        return false;
+                    }
+                }
+
+                return true;
+            });
         }
 
         $sort = is_string($query['sort'] ?? null) ? $query['sort'] : '';

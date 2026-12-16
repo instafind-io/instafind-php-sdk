@@ -196,6 +196,11 @@ final class IntegrationApiTest extends TestCase
         self::assertFalse($behaviors->isFallbackOnly('notes'));
         self::assertFalse($behaviors->isFallbackOnly('brand'));
         self::assertFalse($behaviors->isFallbackOnly('missing'));
+
+        $this->transport->queueJson(200, ['data' => ['0' => ['searchable' => true], '1' => ['searchable' => true, 'fallback_only' => true]], 'meta' => []]);
+        $numeric = $this->api->searchBehaviors(self::INDEX);
+        self::assertSame(['1'], $numeric->fallbackOnlyFields());
+        self::assertTrue($numeric->isFallbackOnly('1'));
     }
 
     public function testACampaignPageCannotBeCleared(): void
