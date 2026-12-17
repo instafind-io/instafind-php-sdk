@@ -86,6 +86,31 @@ The public API also has `campaign()`, `productSuggestions()` (with a
 calls. By default it doesn't retry and times out after 5 seconds, because a
 storefront page should not wait. Each method takes its own `$timeout` too.
 
+### Rendering the widget's results on the server
+
+When your page renders the results itself and the widget only shows the
+filters, read the filters from the page address the way the widget writes
+it. A filter with several values repeats its name
+(`?q=shoes&brand=Asics&brand=Nike&price=10-50`), and PHP's `$_GET` keeps only
+the last one, so read the raw query string with `PageQuery`:
+
+```php
+use Instafind\Sdk\Widget\PageQuery;
+
+$page = PageQuery::fromString($_SERVER['QUERY_STRING'] ?? '');
+$query = SearchQuery::text($page->first('q') ?? '');
+foreach ($page->without('q', 'page', 'sort', 'order')->all() as $field => $values) {
+    $query = $query->filter($field, $values); // a range arrives as one `min-max` value
+}
+
+// Links back to the page, in the form the widget reads:
+$next = '?' . $page->with('page', 2)->toString();
+```
+
+It also reads `brand[]=` and `brand[0]=` as `brand`, and drops empty and
+repeated values. Which names are filters is the page's call: leave out its
+own parameters and tracking tags (`utm_*`, `gclid` …) before filtering.
+
 ## Integration API
 
 With a site API key (`ifk_…`):
