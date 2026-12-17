@@ -30,7 +30,7 @@ final class PageQuery
     public const MAX_PAIRS = 1000;
 
     /**
-     * @param array<string, list<string>> $params
+     * @param array<int|string, list<string>> $params
      */
     private function __construct(private readonly array $params) {}
 
@@ -70,9 +70,10 @@ final class PageQuery
     }
 
     /**
-     * Every name with its values, in the order they came.
+     * Every name with its values, in the order they came. A name of digits
+     * only (`0=x`) is an int key, as in any PHP array.
      *
-     * @return array<string, list<string>>
+     * @return array<int|string, list<string>>
      */
     public function all(): array
     {
@@ -135,7 +136,7 @@ final class PageQuery
         $pairs = [];
         foreach ($this->params as $name => $values) {
             foreach ($values as $value) {
-                $pairs[] = urlencode($name) . '=' . urlencode($value);
+                $pairs[] = urlencode((string) $name) . '=' . urlencode($value);
             }
         }
 
@@ -151,8 +152,8 @@ final class PageQuery
     }
 
     /**
-     * @param array<string, list<string>> $params
-     * @return array<string, list<string>>
+     * @param array<int|string, list<string>> $params
+     * @return array<int|string, list<string>>
      */
     private static function add(array $params, string $name, string $value): array
     {

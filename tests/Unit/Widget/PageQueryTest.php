@@ -94,4 +94,15 @@ final class PageQueryTest extends TestCase
         self::assertSame('q=shoes', $next->with('sort', [])->without('order', 'brand')->toString());
         self::assertSame('', PageQuery::fromString('')->toString());
     }
+
+    public function testWritesBackANameOfDigitsOnly(): void
+    {
+        // Bots and broken links send `0=x`; PHP keys it as an int.
+        $query = PageQuery::fromString('q=x&0=y');
+
+        self::assertSame([0 => ['y']], $query->without('q')->all());
+        self::assertSame(['y'], $query->values('0'));
+        self::assertSame('q=x&0=y', $query->toString());
+        self::assertSame('q=x', $query->without('0')->toString());
+    }
 }
