@@ -8,6 +8,18 @@ is public API. Changes are written as files in `changelog.d/`, never here:
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-17
+
+### Added
+
+- `Widget\PageQuery` reads and writes a page address the way the Instafind
+  widget does: a filter with several values repeats its name
+  (`brand=Asics&brand=Nike`), which PHP's `$_GET` cuts down to the last value.
+  Servers that render the widget's results read the raw query string with
+  `PageQuery::fromString()` and build their page and sort links with
+  `with()` / `toString()`. It also reads `brand[]=` and `brand[0]=`, and
+  drops empty and repeated values.
+
 ## [1.4.0] - 2026-12-16
 
 ### Added
@@ -79,7 +91,8 @@ is public API. Changes are written as files in `changelog.d/`, never here:
 - `RetryPolicy`: temporary answers (429, 503, the "wait and retry" 409s) and unanswered idempotent requests are repeated.
 - Every request sends `User-Agent: instafind-php-sdk/<version> (<integration>/<version>; <site>)` from `UserAgent` and `Sdk::VERSION`.
 
-[Unreleased]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/instafind-io/instafind-php-sdk/compare/v1.1.0...v1.2.0
